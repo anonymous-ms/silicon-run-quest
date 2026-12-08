@@ -75,9 +75,10 @@
 
   function applyLithographyBaySafelight() {
     if (!scene) return;
-    // Tint Bay A point lights (Photoresist Spin Coater -> Wet Bench, z in [-15, 1]) warm 590 nm amber
+    // Keep legacy top-level overhead lights compatible without tinting station chamber lights.
     scene.traverse(obj => {
-      if (obj.isPointLight && obj.position && obj.position.z <= 2 && obj.position.z >= -16 && obj.position.y > 3.1) {
+      if (obj.isPointLight && obj.parent === scene && obj.position && obj.position.z <= 2 &&
+          obj.position.z >= -16 && obj.position.y > 3.1) {
         obj.color.setHex(0xffd27d);
         obj.intensity = 1.42;
       }

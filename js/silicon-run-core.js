@@ -305,13 +305,13 @@ for(let z=8;z>-41;z-=6){
   }
 }
 // Ceiling plenum, HEPA FFU panels, overhead stainless exhaust trunk & cable tray
-box(18,.14,54,mat(0x16242d,.35,.5),scene,0,4.18,-15);
+const ceilingMaterial=mat(0x16242d,0,.92);ceilingMaterial.envMapIntensity=.15;
+box(18,.14,54,ceilingMaterial,scene,0,4.18,-15);
 const duct=cyl(.26,52,pipeMat,scene,-3.6,3.82,-15,16);duct.rotation.x=Math.PI/2;
 const ductR=cyl(.26,52,pipeMat,scene,3.6,3.82,-15,16);ductR.rotation.x=Math.PI/2;
 box(.55,.08,52,mat(0x3a4f5c,.65,.35),scene,0,3.96,-15);
 for(let z=10;z>-42;z-=4){
-  const col=z>-17?0x8deeff:0xc7bcff;
-  const light=new THREE.PointLight(col,1.55,10,2);light.position.set(0,3.42,z);scene.add(light);
+  const col=0xdff8ff;
   const p=box(.44,.05,3.2,mat(col,0,.22),scene,0,3.90,z);p.material.emissive.setHex(col);p.material.emissiveIntensity=1.05;
   for(const hx of [-5.8,5.8]){
     const hepa=box(2.1,.04,2.4,mat(0xd8eef5,.15,.4,false,1,0x3c6978),scene,hx,4.06,z);hepa.material.emissiveIntensity=.35;
@@ -555,8 +555,21 @@ if(!renderer.xr.isPresenting)return;[xrController0,xrController1].forEach((contr
 function setXRFocus(){        
 if(!xrController1)return;const hit=xrInteractiveHit(xrController1,3.4),found=hit?.object||null,hitDistance=hit?.distance||XR_POINTER_REACH,point=hit?.point||null;if(state.focus!==found&&found)pulseXR(.12,18);state.focus=found;if(xrRay){xrRay.scale.z=hitDistance;xrRay.material.color.setHex(found?(found.userData.type==='control'||buttonEnabled(found.userData)?C.green:C.red):C.cyan)}if(xrTargetRing){xrTargetRing.visible=!!point;if(point){xrTargetRing.position.copy(point);xrTargetRing.quaternion.copy(xrController1.quaternion);xrTargetRing.scale.setScalar(.9+.12*Math.sin(performance.now()*.012))}}updateMachineGui()        
 }        
-function updateXRSpatial(now){        
-const redrawn=drawXRHandset(now);if(redrawn&&renderer.xr.isPresenting&&userPreferences.developerPanel){drawXRDeveloperPane(xrHandsetCtx);xrHandsetTexture.needsUpdate=true}if(xrHandset)xrHandset.visible=renderer.xr.isPresenting&&(phys.hudVisible||userPreferences.developerPanel)&&!state.paused;if(xrObjectiveBeacon){const target=!state.runStart?stockMachine:machines[state.current+1];xrObjectiveBeacon.visible=renderer.xr.isPresenting&&phys.beaconVisible&&!state.completed&&!!target;if(target){target.group.getWorldPosition(xrObjectiveBeacon.position);xrObjectiveBeacon.position.y=3.45;xrObjectiveBeacon.rotation.y=now*.0015;const q=.85+.12*Math.sin(now*.004);xrObjectiveBeacon.scale.setScalar(q)}}if(renderer.xr.isPresenting)updateXRInteractionBeams()}        
+function updateXRSpatial(now){
+  const redrawn=drawXRHandset(now);
+  if(redrawn&&renderer.xr.isPresenting&&userPreferences.developerPanel){drawXRDeveloperPane(xrHandsetCtx);xrHandsetTexture.needsUpdate=true}
+  if(xrHandset)xrHandset.visible=renderer.xr.isPresenting&&(phys.hudVisible||userPreferences.developerPanel)&&!state.paused;
+  if(xrObjectiveBeacon){
+    const designFirst=!state.runStart&&!childModeEnabled&&state.current===0&&!state.records[0];
+    const target=designFirst?machines[1]:!state.runStart?stockMachine:machines[state.current+1];
+    xrObjectiveBeacon.visible=renderer.xr.isPresenting&&phys.beaconVisible&&!state.completed&&!!target;
+    if(target){
+      target.group.getWorldPosition(xrObjectiveBeacon.position);xrObjectiveBeacon.position.y=3.45;
+      xrObjectiveBeacon.rotation.y=now*.0015;const q=.85+.12*Math.sin(now*.004);xrObjectiveBeacon.scale.setScalar(q)
+    }
+  }
+  if(renderer.xr.isPresenting)updateXRInteractionBeams()
+}
 function updateXRVertical(dt){const crouchTarget=phys.crouchHeld?-.62:0;phys.jumpVelocity-=5.8*dt;phys.jumpOffset+=phys.jumpVelocity*dt;if(phys.jumpOffset<0){phys.jumpOffset=0;phys.jumpVelocity=0}const currentBase=player.position.y-phys.jumpOffset;const desired=phys.baseRigY+crouchTarget;player.position.y=lerp(currentBase,desired,1-Math.exp(-dt*12))+phys.jumpOffset}        
 function requestJump(){if(childModeEnabled)return;if(phys.jumpOffset<=.002&&!phys.crouchHeld){phys.jumpVelocity=2.6;pulseXR(.45,45)}}
 function updateXRMovement(dt,now){        
@@ -890,8 +903,17 @@ function exposeCompletedWafer(){const i=state.current,st=status[i],m=machines[i+
 function nearestShard(c){const p=pinchWorld(c);let best=null,d=phys.pinchDistance;for(const q of waferShards){const n=p.distanceTo(q.mesh.position);if(n<d){d=n;best=q}}return best}        
 function grabShard(c){const q=nearestShard(c);if(!q)return false;const anchor=pinchAnchorFor(c);detachPreserve(q.mesh,anchor);q.mesh.position.set(0,0,0);q.v.set(0,0,0);phys.grab={kind:'shard',controller:c,shard:q};pulseXR(.2,25);return true}        
 function releaseShard(c){const g=phys.grab;if(g?.kind!=='shard'||g.controller!==c)return;detachPreserve(g.shard.mesh,scene);g.shard.v.copy(phys.handVelocity);phys.grab=null}        
+function stockDesignReleased(){
+  return childModeEnabled||state.current>=1||['done','complete'].includes(status[0]?.state);
+}
+function parkStockRobot(robot){
+  robot.phase='idle';robot.t=0;robot.turret.rotation.y=-Math.PI/2;robot.lift.position.y=.28;
+  robot.fork.position.z=.44;robot.boom.scale.z=.44;robot.boom.position.z=.22;robot.armWafer.visible=false;
+}
 function updateStockRobot(dt){
   const r=stockMachine?.robot;if(!r)return;
+  if(!stockDesignReleased()){parkStockRobot(r);return}
+  if(r.phase==='idle'){r.phase='animating';r.t=0}
   if(r.phase==='animating'){
     r.t=Math.min(1,r.t+dt/2.1);
     const t=r.t;
@@ -1006,7 +1028,7 @@ function createStockMachine(){
   const ring=mesh(new THREE.RingGeometry(.31,.43,48),new THREE.MeshBasicMaterial({color:C.cyan,transparent:true,opacity:.75,side:THREE.DoubleSide,toneMapped:false}),g,0,1.915,.68);ring.rotation.x=-Math.PI/2;
   const pickupLabel=labelMesh('WAFER PICKUP','#ffffff',1.2,.2,27);pickupLabel.position.set(0,2.42,.68);pickupLabel.rotation.y=Math.PI;g.add(pickupLabel);
   const yawOffer=Math.atan2(-.48,.96),reachOffer=Math.hypot(-.48,.96)-.12;
-  const robot={turret,lift,boom,fork,armWafer,phase:'animating',t:0,yawOffer,reachOffer};
+  const robot={turret,lift,boom,fork,armWafer,phase:childModeEnabled?'animating':'idle',t:0,yawOffer,reachOffer};
   stockMachine={group:g,lamp,world:new THREE.Vector3(0,1.4,10),button:null,pad,ring,rackBox,robot,spawnLocal:new THREE.Vector3(0,2.02,.68)};
   machines.push(stockMachine);addCollider(0,10,3.8,2.2);
 }
@@ -2043,7 +2065,7 @@ function animationRotationRateY(track,time){
 function animateEffects(t,dt){
   machines.forEach(updateCarriageCollider);
   const toDelivery=!!(state.awaitingDelivery||(typeof parallel!=='undefined'&&parallel?.active?.nextStage>=stations.length))&&!state.completed&&!!deliveryStation;
-  const activeTarget=toDelivery?deliveryStation:(!state.runStart?stockMachine:machines[state.current+1]);
+  const activeTarget=toDelivery?deliveryStation:(!state.runStart&&!childModeEnabled&&state.current===0&&!state.records[0]?machines[1]:!state.runStart?stockMachine:machines[state.current+1]);
   const side=toDelivery?0:(activeTarget?.station?.side||0);
   const targetZ=activeTarget?.world?.z??10;
   const targetFloorX=toDelivery?0:(side?side*4.55:0),targetFloorZ=toDelivery?-38.3:(side?targetZ:8.1);
@@ -2204,7 +2226,7 @@ function animateEffects(t,dt){
     }
   });
 }
-function newRun(){state.lotId='SR-'+String(Math.floor(1000+Math.random()*9000));state.carrying=false;state.current=0;state.completed=false;state.awaitingDelivery=false;state.runStart=0;state.elapsed=0;state.cycle=null;state.records=[];state.pattern='Logic grid';phys.stockRespawnAt=0;phys.stockReady=null;phys.waferEverPicked=false;setWaferDynamic(false);setWaferStaged(false);phys.waferVelocity.set(0,0,0);phys.jumpOffset=0;phys.jumpVelocity=0;phys.crouchHeld=false;player.position.set(0,renderer.xr.isPresenting?.86:2.58,7.7);yaw=Math.PI;pitch=-.03;player.rotation.y=yaw;status.forEach((st,i)=>{st.state='locked';st.values=Object.fromEntries(stations[i].controls.map(c=>[c.key,c.initial]));st.score=null;st.deviations=[];st.metric=0;st.doorTarget=0;st.doorManual=false;st.doorAmount=0;st.transfer=null;machines[i+1].wafer.visible=false;if(machines[i+1].kind==='fabrication'&&machines[i+1].door)machines[i+1].door.rotation.y=0});if(stockMachine?.robot){stockMachine.robot.phase='animating';stockMachine.robot.t=0}if(deliveryStation?.wafer)deliveryStation.wafer.visible=false;state.handWafer.visible=false;$('lotId').textContent=state.lotId;$('report').style.display='none';updateAll();toast('Traveller '+state.lotId+' prepared. Robot is presenting a blank wafer.')}
+function newRun(){state.lotId='SR-'+String(Math.floor(1000+Math.random()*9000));state.carrying=false;state.current=0;state.completed=false;state.awaitingDelivery=false;state.runStart=0;state.elapsed=0;state.cycle=null;state.records=[];state.pattern='Logic grid';phys.stockRespawnAt=0;phys.stockReady=null;phys.waferEverPicked=false;setWaferDynamic(false);setWaferStaged(false);phys.waferVelocity.set(0,0,0);phys.jumpOffset=0;phys.jumpVelocity=0;phys.crouchHeld=false;player.position.set(0,renderer.xr.isPresenting?.86:2.58,7.7);yaw=Math.PI;pitch=-.03;player.rotation.y=yaw;status.forEach((st,i)=>{st.state='locked';st.values=Object.fromEntries(stations[i].controls.map(c=>[c.key,c.initial]));st.score=null;st.deviations=[];st.metric=0;st.doorTarget=0;st.doorManual=false;st.doorAmount=0;st.transfer=null;machines[i+1].wafer.visible=false;if(machines[i+1].kind==='fabrication'&&machines[i+1].door)machines[i+1].door.rotation.y=0});if(stockMachine?.robot){stockMachine.robot.phase=stockDesignReleased()?'animating':'idle';stockMachine.robot.t=0;if(!stockDesignReleased())parkStockRobot(stockMachine.robot)}if(deliveryStation?.wafer)deliveryStation.wafer.visible=false;state.handWafer.visible=false;$('lotId').textContent=state.lotId;$('report').style.display='none';updateAll();toast('Traveller '+state.lotId+' prepared. Robot is presenting a blank wafer.')}
 function formatTime(ms){const t=Math.max(0,ms),m=Math.floor(t/60000),s=Math.floor(t%60000/1000),x=Math.floor(t%1000);return`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${String(x).padStart(3,'0')}`}        
 function getRuns(){try{return JSON.parse(localStorage.getItem('waferFabRunsV2')||'[]').filter(r=>Number.isFinite(r.time))}catch(e){return[]}}        
 function benchmarks(){const a=getRuns().map(r=>r.time).sort((x,y)=>x-y);if(!a.length)return{best:null,median:null};return{best:a[0],median:a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2}}        
@@ -2255,10 +2277,16 @@ function refreshTutorialCoach(){
       const cls=(complete,current)=>complete?'tut-pip done':current?'tut-pip now':'tut-pip';
       pips.innerHTML=`<span class="${cls(!!state.runStart,!state.runStart)}">1. PICK UP WAFER</span>`+CHILD_STAGES.map((index,position)=>`<span class="${cls(!!state.records[index],state.current===index&&!state.records[index])}">${position+2}. ${['BLUE FURNACE','COATING SPINNER','WARM OVEN'][position]}</span>`).join('');
     }
-  }else if(!state.runStart&&!state.carrying){
-    title='Pick up a wafer from the robot arm';
-    description='Wait for the stock robot arm to offer the wafer over the glowing ring, then hold Left Mouse (or VR Trigger) to pick it up.';
-    if(pips)pips.innerHTML='<span class="tut-pip now">1. PICK UP WAFER FROM ROBOT</span><span class="tut-pip">2. DESIGN TERMINAL</span>';
+  }else if(!state.runStart&&!state.carrying&&!inDesign){
+    if(!childModeEnabled&&state.current===0&&!state.records[0]){
+      title='Complete Stage 01: Design';
+      description='Use the Sensor Design Terminal to validate and release the CCD layout. The stock robot will offer a wafer for Oxidation after release.';
+      if(pips)pips.innerHTML='<span class="tut-pip now">1. SENSOR DESIGN</span><span class="tut-pip">2. PICK UP WAFER</span><span class="tut-pip">3. OXIDATION</span>';
+    }else{
+      title='Pick up a wafer from the robot arm';
+      description='Wait for the stock robot arm to offer the wafer over the glowing ring, then hold Left Mouse (or VR Trigger) to pick it up.';
+      if(pips)pips.innerHTML='<span class="tut-pip now">1. PICK UP WAFER FROM ROBOT</span><span class="tut-pip">2. DESIGN TERMINAL</span>';
+    }
   }else if(inDesign){
     if(designMode.step===0){title='Calibrate the sensor response';description=designMode.gainComplete?'Regression submitted. Verify and continue to circuit repair.':'Adjust gradient and intercept, then submit the regression fit.'}
     else if(designMode.step===1){title='Repair the circuit';description=designMode.schematicComplete?'Circuit verified. Submit to continue to the two-layer layout.':'Connect the two missing circuit terminals, then submit for verification.'}
@@ -2277,7 +2305,7 @@ function refreshTutorialCoach(){
     }
   }
   const key=`${title}|${description}`;if(key!==tutorialLastObjective){tutorialLastObjective=key;tutorialDismissed=false}
-  const designActive=parallel?.active?.nextStage===0;$('tutorialStep').textContent=childModeEnabled?`CHILD-FRIENDLY RUN · ${childProgressStep()}/4`:designActive?`GUIDED DESIGN · ${designMode.step+1}/3`:`GUIDED PRODUCTION · ${Math.min(state.current+1,stations.length)}/${stations.length}`;
+  const designActive=!childModeEnabled&&(parallel?.active?.nextStage===0||state.current===0&&!state.records[0]);$('tutorialStep').textContent=childModeEnabled?`CHILD-FRIENDLY RUN · ${childProgressStep()}/4`:designActive?`GUIDED DESIGN · ${designMode.step+1}/3`:`GUIDED PRODUCTION · ${Math.min(state.current+1,stations.length)}/${stations.length}`;
   $('tutorialTitle').textContent=title;$('tutorialText').textContent=description;panel.hidden=tutorialDismissed;
 }
 function setupLaunchMenu(){
@@ -2303,6 +2331,15 @@ function currentElapsed(){return state.runStart?(state.completed?state.elapsed:p
 function quality(){const done=state.records.filter(Boolean);return done.length?done.reduce((a,r)=>a+r.score,0)/done.length:100}        
 function updateHUD(){const s=stations[state.current],st=status[state.current];$('hudStage').textContent=state.completed?'Lot complete':!state.carrying&&!state.records.length?'Wafer stock':s?.short||'Complete';$('hudWafer').textContent=state.carrying?'In hand':state.cycle?'In process':st&&['loaded','loadedDoorOpen','running','done'].includes(st.state)?'At station':state.completed?'Released':'Not issued';$('hudQuality').textContent=state.runStart?quality().toFixed(1)+'%':'Awaiting run';$('lotProgress').style.width=(state.records.filter(Boolean).length/stations.length*100)+'%';const ms=currentElapsed();$('hudTime').textContent=formatTime(ms);const b=benchmarks();$('hudTime').style.color=b.best==null||ms<=b.best?'#67f6a3':b.median==null||ms<=b.median?'#ffcf56':'#ffffff';refreshWaferVisual(state.handWafer);const layerLines=[];if(state.runStart)layerLines.push('<span>✓ Blank P-type CCD substrate</span>');if(state.records[0])layerLines.push(`<span>Recipe: ${escapeHtml(state.pattern)}</span>`);state.records.forEach((r,i)=>{if(i>0&&r)layerLines.push(`<span>${stations[i].short}: ${formatMetric(r.metric,stations[i].metric)} ${stations[i].metric.unit}</span>`)});$('waferLayers').innerHTML='<b>CARRIED WAFER</b>'+(layerLines.length?layerLines.join(''):'<span>No wafer issued</span>');        
 if(state.completed){$('objectiveMain').textContent='Lot complete — manufacturing record released';$('objectiveSub').textContent='Review the report or start another wafer run.'}else if(state.awaitingDelivery){$('objectiveMain').textContent='Submit wafer at Final Delivery Bench';$('objectiveSub').textContent='Place the wafer onto the illuminated green submission pad at the far end of the cleanroom.'}else if(!state.runStart){$('objectiveMain').textContent='Pick up the blank 200 mm wafer';$('objectiveSub').textContent='Take the wafer offered by the stock robot arm (grab with Left Mouse or VR trigger).'}else if(st){const name=s.name;if(st.state==='ready'&&state.carrying){$('objectiveMain').textContent='Open '+name+' and load the wafer';$('objectiveSub').textContent='Pull or click the chamber door open, then seat the wafer inside.'}else if(st.state==='loadedDoorOpen'){$('objectiveMain').textContent='Close the chamber door';$('objectiveSub').textContent='START beside the door remains interlocked until the door latches shut.'}else if(st.state==='loaded'){$('objectiveMain').textContent='Set the recipe and start '+name;$('objectiveSub').textContent='Adjust lower dials/sliders, then press green START right beside the door.'}else if(st.state==='running'){$('objectiveMain').textContent=name+' is running (door locked)';$('objectiveSub').textContent='Watch through the clear hood and press red STOP beside the door at the endpoint.'}else if(st.state==='done'){$('objectiveMain').textContent='Open '+name+' and collect the wafer';$('objectiveSub').textContent='Open the door, pick up the wafer by hand, then close the door.'}else if(st.state==='unloadedDoorOpen'){$('objectiveMain').textContent='Close '+name+' after unloading';$('objectiveSub').textContent='The next traveller operation releases when the door latches shut.'}else{$('objectiveMain').textContent='Proceed to '+name;$('objectiveSub').textContent=s.desc}}}        
+const designAwareUpdateHUD=updateHUD;
+updateHUD=function(){
+  designAwareUpdateHUD();
+  if(childModeEnabled||state.completed||state.awaitingDelivery||state.current!==0||state.records[0]||
+    designMode.phase==='active'||designMode.phase==='world'||designWorld.active)return;
+  $('hudStage').textContent='Sensor Design';
+  $('objectiveMain').textContent='Complete Stage 01: Design';
+  $('objectiveSub').textContent='Use the Sensor Design Terminal to validate and release the CCD layout. The stock robot will offer a wafer for Oxidation after release.';
+};
 const standardUpdateHUD=updateHUD;
 updateHUD=function(){
   standardUpdateHUD();

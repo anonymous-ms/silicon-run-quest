@@ -475,3 +475,42 @@ test('Stock station uses 3-sided black cassette box and auto-replenishing robot 
   assert(pedagogySrc.includes('function renderProcessStrip(') && pedagogySrc.includes('function computeCoupledDeviceElectricals('),
     'cleanroom-pedagogy.js must render the visual process strip and compute coupled CCD electrical metrics');
 });
+
+test('Ceiling lighting stays static and startup warms LOD variants on the default framebuffer', () => {
+  const coreSrc = read('js/silicon-run-core.js');
+  const realismSrc = read('js/cleanroom-realism.js');
+  const lodSrc = read('js/cleanroom-lod.js');
+  const startupSrc = read('js/silicon-run-startup.js');
+  assert(coreSrc.includes('const ceilingMaterial=mat(0x16242d,0,.92);ceilingMaterial.envMapIntensity=.15;'),
+    'The ceiling must use a matte material with low environment reflection');
+  assert(coreSrc.includes('const col=0xdff8ff;'),
+    'Overhead diffuser strips must use a consistent neutral-white color');
+  assert(!coreSrc.includes('new THREE.PointLight(col,1.55,10,2)'),
+    'Overhead diffuser strips must not add dynamically windowed point lights');
+  assert(realismSrc.includes('obj.parent === scene'),
+    'The legacy safelight hook must not modify nested station chamber lights');
+  assert(lodSrc.includes('stats.activeLights = 0') && lodSrc.includes('getGeometryWarmupRecords'),
+    'LOD must not toggle ceiling lights and must expose generated geometry variants for warm-up');
+  assert(startupSrc.includes('renderer.setRenderTarget(null)') && startupSrc.includes('renderer.clear();') &&
+    startupSrc.includes("['near','mid','far']") && !startupSrc.includes('new THREE.WebGLRenderTarget'),
+  'Startup must warm every LOD tier on the default framebuffer and clear it afterward');
+});
+
+test('Standard stock supply waits for virtual Design release and starts the wafer at Oxidation', () => {
+  const coreSrc = read('js/silicon-run-core.js');
+  const parallelSrc = read('js/parallel-wafer-runtime.js');
+  const designSrc = read('js/design-workstation-runtime.js');
+  assert(coreSrc.includes('function stockDesignReleased()') &&
+    coreSrc.includes("childModeEnabled||state.current>=1||['done','complete'].includes(status[0]?.state)") &&
+    coreSrc.includes("stockMachine.robot.phase=stockDesignReleased()?'animating':'idle'"),
+  'A standard run must leave the stock robot parked until Design is released');
+  assert(parallelSrc.includes('if(!childModeEnabled&&!stockDesignIsReleased())return null') &&
+    parallelSrc.includes('body.nextStage=1') && parallelSrc.includes('if(designRecord)body.records[0]=designRecord'),
+  'The first post-Design wafer must inherit the Design record and enter at Oxidation');
+  assert(designSrc.includes('else state.records[0]=record') &&
+    designSrc.includes('if(body)syncActiveWafer(body);state.current=1'),
+  'Design release must be possible without a physical wafer and advance the run');
+  assert(coreSrc.includes('Complete Stage 01: Design') &&
+    designSrc.includes('DESIGN RELEASE BEFORE WAFER ISSUE'),
+  'The HUD and design workstation must explain the wafer-free Design-first flow');
+});

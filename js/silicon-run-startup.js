@@ -460,46 +460,82 @@ function installFeatureModules(){
 function warmUpMachineRendering(){
   if(typeof renderer==='undefined'||!renderer||typeof scene==='undefined'||!scene||typeof camera==='undefined'||!camera||
     typeof renderer.compile!=='function'||typeof renderer.render!=='function'||
-    typeof renderer.setRenderTarget!=='function'||typeof THREE==='undefined'||typeof THREE.WebGLRenderTarget!=='function'||
+    typeof renderer.setRenderTarget!=='function'||typeof renderer.clear!=='function'||typeof THREE==='undefined'||
     typeof scene.updateMatrixWorld!=='function'||typeof camera.clone!=='function'||
     renderer.xr?.isPresenting)return;
   const machineRoots=machines.filter(machine=>machine?.kind==='fabrication'&&machine.group);
   if(!machineRoots.length||machineRoots.some(machine=>typeof machine.group.traverse!=='function'||typeof machine.group.getWorldPosition!=='function'))return;
   const visibility=[];
-  let target=null,previousTarget=null;
+  const geometryWarmups=globalThis.CleanroomLOD?.getGeometryWarmupRecords?.()||[];
+  const originalGeometries=geometryWarmups.map(record=>[record.mesh,record.mesh.geometry]);
+  let previousTarget=null,hasPreviousTarget=false,warmupStarted=false;
   try{
     machineRoots.forEach(machine=>machine.group.traverse(object=>{
       visibility.push([object,object.visible]);
       object.visible=true;
     }));
     scene.updateMatrixWorld(true);
-    target=new THREE.WebGLRenderTarget(16,16);
-    if(typeof renderer.getRenderTarget==='function')previousTarget=renderer.getRenderTarget();
-    renderer.setRenderTarget(target);
-    for(const machine of machineRoots){
-      const aim=machine.group.getWorldPosition(new THREE.Vector3());
-      aim.y+=1.25;
-      const warmCamera=camera.clone();
-      warmCamera.position.set(aim.x-Math.sign(aim.x||1)*5,aim.y+1,aim.z+.15);
-      warmCamera.lookAt(aim);
-      warmCamera.updateMatrixWorld(true);
-      renderer.compile(scene,warmCamera);
-      renderer.render(scene,warmCamera);
+    if(typeof renderer.getRenderTarget==='function'){
+      previousTarget=renderer.getRenderTarget();
+      hasPreviousTarget=true;
+    }
+    renderer.setRenderTarget(null);
+    warmupStarted=true;
+    const tiers=geometryWarmups.length?['near','mid','far']:[null];
+    for(const tier of tiers){
+      if(tier){
+        geometryWarmups.forEach(({mesh,variants})=>{
+          mesh.geometry=variants[tier]||variants.near;
+        });
+      }
+      for(const machine of machineRoots){
+        const frustumStates=[];
+        machine.group.traverse(object=>{
+          if(object.isMesh){
+            frustumStates.push([object,object.frustumCulled]);
+            object.frustumCulled=false;
+          }
+        });
+        try{
+          const aim=machine.group.getWorldPosition(new THREE.Vector3());
+          aim.y+=1.25;
+          const warmCamera=camera.clone();
+          warmCamera.position.set(aim.x-Math.sign(aim.x||1)*5,aim.y+1,aim.z+.15);
+          warmCamera.lookAt(aim);
+          warmCamera.updateMatrixWorld(true);
+          renderer.compile(scene,warmCamera);
+          renderer.render(scene,warmCamera);
+        }finally{
+          for(let i=frustumStates.length-1;i>=0;i--){
+            frustumStates[i][0].frustumCulled=frustumStates[i][1];
+          }
+        }
+      }
     }
   }catch(error){
     console.warn('Machine rendering warm-up failed; continuing without pre-warming.',error);
   }finally{
+    for(let i=originalGeometries.length-1;i>=0;i--){
+      originalGeometries[i][0].geometry=originalGeometries[i][1];
+    }
     for(let i=visibility.length-1;i>=0;i--){
       visibility[i][0].visible=visibility[i][1];
     }
     scene.updateMatrixWorld(true);
-    if(target){
+    if(warmupStarted){
+      try{
+        renderer.setRenderTarget(null);
+        renderer.clear();
+      }catch(error){
+        console.warn('Could not clear the default framebuffer after warm-up.',error);
+      }
+    }
+    if(hasPreviousTarget){
       try{
         renderer.setRenderTarget(previousTarget);
       }catch(error){
         console.warn('Could not restore the renderer target after warm-up.',error);
       }
-      if(typeof target.dispose==='function')target.dispose();
     }
   }
 }

@@ -77,7 +77,7 @@ function renderDesignStep(){
   $('designBack').disabled=designMode.step===0;$('regressionScorePanel').hidden=designMode.step!==0||!designMode.gainComplete;
   $('gainControls').hidden=designMode.step!==0;$('schematicTools').hidden=designMode.step!==1;$('layoutTools').hidden=designMode.step!==2;$('designReset').hidden=designMode.step===1;  
   const active=parallel?.active;  
-  $('designLot').innerHTML=`${active?.lotId||'NO ACTIVE WAFER'}<br>MANUAL ENGINEERING CHANGE CONTROL`;  
+  $('designLot').innerHTML=`${active?.lotId||state.lotId||'DESIGN LOT'}<br>${active?'MANUAL ENGINEERING CHANGE CONTROL':'DESIGN RELEASE BEFORE WAFER ISSUE'}`;
   if(designMode.step===0){  
     $('designTitle').textContent='Linear regression calibration';  
     $('designInstructions').textContent='Adjust m and c for y = mx + c. Fit quality remains hidden until submission.';  
@@ -301,8 +301,7 @@ function resetDesignStage(){
 }  
 function releaseDesign(){  
   const body=parallel?.active;  
-  if(!body){setDesignMessage('Dispense a wafer before releasing a fabrication design.','warn');return}  
-  if(body.nextStage!==0){setDesignMessage('The active wafer already has a released sensor design.','warn');return}  
+  if((body&&body.nextStage!==0)||(!body&&(state.current>=1||state.records[0]))){setDesignMessage('The sensor design has already been released.','warn');return}
   const layout=scoreLayoutNetwork(),regScore=designMode.regressionBest?.score??0,cktScore=designMode.schematicScore||0,layScore=layout.score;
   const stageScore=Number(((regScore+cktScore+layScore)/3).toFixed(1));
   const deviations=[];
@@ -311,10 +310,13 @@ function releaseDesign(){
   if(layout.shorts)deviations.push(`${layout.shorts} short(s)`);
   if(layout.boundaryViolations)deviations.push(`${layout.boundaryViolations} boundary breach(es)`);
   if(layout.keepOutViolations)deviations.push(`${layout.keepOutViolations} keep-out breach(es)`);
-  recordActivity('Two-layer layout',performance.now()-designMode.stageStartedAt,layScore,body.lotId);
-  body.pattern='Logic grid';body.records[0]={score:stageScore,metric:24,ratio:1,processSeconds:24,deviations,values:{regressionScore:regScore,gradient:designMode.regressionBest?.m??designMode.gain,intercept:designMode.regressionBest?.c??designMode.intercept,circuit:designMode.circuit?.id,circuitScore:cktScore,layoutScore:layScore,layoutNets:layout.connected,metalLayers:2}};  
-  body.nextStage=1;body.startedAt=body.startedAt||performance.now();designMode.releasedBodies.add(body.id);  
+  const record={score:stageScore,metric:24,ratio:1,processSeconds:24,deviations,values:{regressionScore:regScore,gradient:designMode.regressionBest?.m??designMode.gain,intercept:designMode.regressionBest?.c??designMode.intercept,circuit:designMode.circuit?.id,circuitScore:cktScore,layoutScore:layScore,layoutNets:layout.connected,metalLayers:2}};
+  const lotId=body?.lotId||state.lotId;
+  recordActivity('Two-layer layout',performance.now()-designMode.stageStartedAt,layScore,lotId);
+  if(body){
+    body.pattern='Logic grid';body.records[0]=record;body.nextStage=1;body.startedAt=body.startedAt||performance.now();designMode.releasedBodies.add(body.id);
+  }else state.records[0]=record;
   status[0].state='complete';status[0].metric=24;status[0].score=stageScore;status[0].deviations=deviations;setLamp(0);  
-  syncActiveWafer(body);state.current=1;toast(`${body.lotId} design released (${stageScore.toFixed(0)}%). Proceed to oxidation.`,stageScore>=80?'':'warn');updateAll();closeDesignMode()  
+  if(body)syncActiveWafer(body);state.current=1;toast(`${lotId} design released (${stageScore.toFixed(0)}%). Proceed to oxidation.`,stageScore>=80?'':'warn');updateAll();closeDesignMode()
 }  
 

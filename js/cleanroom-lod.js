@@ -3,8 +3,7 @@
  * Distance-Based Cleanroom LOD, Light Windowing & Draw-Call Optimizer (`js/cleanroom-lod.js`)
  *
  * Reduces GPU fragment-shader overhead and draw calls across the 11-station fab hall by:
- * 1. Keeping only the nearest 4 overhead ceiling PointLights active per player Z band
- *    (0 while inside the isolated Design Room at z = 165) while keeping diffuser strips glowing.
+ * 1. Keeping overhead diffuser strips emissive without dynamically toggling scene lights.
  * 2. Classifying each station into Near (<= 12 m), Mid (12..22 m), and Far (> 22 m) LOD tiers:
  *    - Near: full dials, scale ticks/labels, internal chamber assemblies, shroud & door.
  *    - Mid: reduces eligible primitive geometry and unloads fine labels while retaining the chamber.
@@ -25,7 +24,6 @@
   let activeProfile = 'desktop';
   let profileOverride = null;
   const machineRecords = [];
-  const ceilingLights = [];
   const stats = { near: 0, mid: 0, far: 0, activeLights: 0 };
   const geometryVariants = new WeakMap();
   let initialized = false;
@@ -220,31 +218,16 @@
       else far++;
     }
 
-    // Activate only the nearest ceiling PointLights along Z to minimize PBR shader light loops
-    let activeLights = 0;
-    if (ceilingLights.length) {
-      const sorted = ceilingLights
-        .map(light => ({ light, dz: Math.abs(light.position.z - pz) }))
-        .sort((a, b) => a.dz - b.dz);
-      const limit = inDesignWorld ? 0 : prof.maxLights;
-      sorted.forEach((entry, idx) => {
-        const on = idx < limit && entry.dz < 18;
-        entry.light.visible = on;
-        if (on) activeLights++;
-      });
-    }
-
     stats.near = near;
     stats.mid = mid;
     stats.far = far;
-    stats.activeLights = activeLights;
+    stats.activeLights = 0;
   }
 
   function init() {
     if (initialized || typeof scene === 'undefined' || !scene || !Array.isArray(machines)) return;
     initialized = true;
     machineRecords.length = 0;
-    ceilingLights.length = 0;
 
     machines.forEach((m, arrIdx) => {
       if (!m || m.kind !== 'fabrication') return;
@@ -268,12 +251,6 @@
       };
     }
 
-    scene.traverse(obj => {
-      if (obj.isPointLight && obj.parent === scene && obj.position?.y > 3.1) {
-        ceilingLights.push(obj);
-      }
-    });
-
     if (typeof loop === 'function') {
       const prevLoop = loop;
       loop = function (now) {
@@ -282,6 +259,10 @@
       };
     }
     update(performance.now());
+  }
+
+  function getGeometryWarmupRecords() {
+    return machineRecords.flatMap(record => record.geometryLods);
   }
 
   function setLodProfile(profileName) {
@@ -297,6 +278,7 @@
     PROFILES,
     init,
     update,
+    getGeometryWarmupRecords,
     setLodProfile,
     getStats: () => ({ ...stats, profile: activeProfile }),
     FutureHooks: {

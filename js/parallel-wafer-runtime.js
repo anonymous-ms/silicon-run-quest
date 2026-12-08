@@ -15,6 +15,7 @@ const getHandGrab=c=>parallel.grabs.get(handKey(c))||null;
 const setHandGrab=(c,grab)=>{const key=handKey(c);parallel.grabs.set(key,grab);phys.grab=grab};      
 const clearHandGrab=c=>{const key=handKey(c),grab=parallel.grabs.get(key);parallel.grabs.delete(key);if(phys.grab===grab)phys.grab=null;return grab};      
 const runningCycles=()=>status.map((st,i)=>st.cycle?{i,cycle:st.cycle}:null).filter(Boolean);      
+const stockDesignIsReleased=()=>typeof stockDesignReleased==='function'?stockDesignReleased():childModeEnabled||state.current>=1||['done','complete'].includes(status[0]?.state);
 function nextFabricationStage(index){if(!childModeEnabled)return index+1;const position=CHILD_STAGES.indexOf(index);return position>=0&&position<CHILD_STAGES.length-1?CHILD_STAGES[position+1]:stations.length}
 function releaseMultiSlotWafer(machine,body,index){
   machine.bodies=machine.bodies.filter(loaded=>loaded!==body);
@@ -95,9 +96,18 @@ function scheduleStockReplacement(delay=parallel.stockDelayMs){
 function spawnStockWafer(force=false){      
   if(stockWafer()||!stockMachine)return null;      
   if(!force&&stockMachine.robot&&stockMachine.robot.phase!=='offering')return null;      
+  if(!childModeEnabled&&!stockDesignIsReleased())return null;
+  const designRecord=!childModeEnabled?state.records[0]:null;
+  const designLotId=!childModeEnabled?state.lotId:'';
   const body=createParallelWafer(stockSpawnWorld(),stockSpawnQuaternion(),true);      
   body.grabbable=true;      
   body.dynamic=false;      
+  if(!childModeEnabled){
+    body.lotId=designLotId||body.lotId;
+    body.nextStage=1;
+    if(designRecord)body.records[0]=designRecord;
+    syncActiveWafer(body);
+  }
   phys.stockReady=body.view;      
   phys.waferStaged=true;      
   parallel.stockRespawnAt=0;      
@@ -169,7 +179,7 @@ updateStockSupply=function(now){
   if(typeof updateStockRobot==='function')updateStockRobot(dt);      
   const ready=stockWafer();      
   const childHasActiveWafer=childModeEnabled&&(state.completed||parallel.wafers.some(body=>!body.broken&&!body.completed));
-  if(!ready&&!childHasActiveWafer&&stockMachine?.robot?.phase==='offering')spawnStockWafer();
+  if(stockDesignIsReleased()&&!ready&&!childHasActiveWafer&&stockMachine?.robot?.phase==='offering')spawnStockWafer();
   const activeReady=stockWafer();      
   phys.stockReady=activeReady?.view||null;      
   phys.waferStaged=!!activeReady;      
@@ -191,6 +201,7 @@ updateWaferPickupGuide=function(now){
 };      
 dispenseWafer=function(){      
   if(!state.started||stockWafer())return;      
+  if(!stockDesignIsReleased()){toast('Release the Design stage before the stock robot can issue a wafer.','warn');return}
   if(!state.runStart)state.runStart=performance.now();      
   status.forEach((st,i)=>{if(st.state==='locked'){st.state='ready';setLamp(i)}});      
   const body=spawnStockWafer();      
@@ -942,6 +953,6 @@ newRun=function(){
   v5NewRun();      
   status.forEach((st,i)=>{st.state='ready';st.cycle=null;setLamp(i)});      
   state.completed=false;state.cycle=null;state.runStart=0;state.carrying=false;state.waferBroken=false;      
-  toast(childModeEnabled?'Ready for one wafer at a time. Follow the green marker.':'Parallel cleanroom ready. Dispense wafers without a population limit.');
+  toast(childModeEnabled?'Ready for one wafer at a time. Follow the green marker.':'Parallel cleanroom ready. Complete Stage 01 Design to release the stock robot.');
   updateAll()      
 };  
