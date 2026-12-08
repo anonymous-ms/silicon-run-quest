@@ -78,3 +78,81 @@ test('machine LOD swaps eligible geometry by distance and preserves interactive 
   sandbox.CleanroomLOD.update(1300);
   assert.equal(hull.geometry, geometry, 'near LOD should restore the original geometry');
 });
+
+test('machine chamber lights stay in the shader set and restore animated intensity in Near LOD', () => {
+  const scene = createSceneObject();
+  const group = createSceneObject();
+  const geometry = new SphereGeometry(1, 24, 16);
+  const hull = { isMesh: true, geometry, position: { y: 1 }, userData: {}, children: [], visible: true };
+  const light = {
+    isPointLight: true,
+    intensity: 2,
+    visible: true,
+    userData: {},
+    position: { y: 2, z: 0 },
+    children: []
+  };
+  group.children.push(hull, light);
+  scene.children.push(group);
+
+  const sandbox = {
+    THREE: { SphereGeometry },
+    scene,
+    machines: [{ kind: 'fabrication', index: 0, group, world: { x: 0, z: 0 }, modelHull: hull }],
+    player: { position: { x: 0, z: 0 } },
+    status: [],
+    designWorld: { active: false },
+    performance: { now: () => 1000 },
+    animateEffects: () => { light.intensity = 3; },
+    Math, Array, Object, Set, Map, WeakMap, Number
+  };
+  vm.runInNewContext(source, sandbox);
+  sandbox.CleanroomLOD.init();
+
+  sandbox.player.position.x = 15;
+  sandbox.CleanroomLOD.update(1100);
+  sandbox.animateEffects(0, 0.016);
+  assert.equal(light.visible, true, 'the point light must remain visible outside Near LOD');
+  assert.equal(light.intensity, 0, 'the point light must not illuminate outside Near LOD');
+  assert.equal(light.userData.cleanroomLodIntensity, 3, 'the current animated intensity must be retained');
+
+  sandbox.player.position.x = 0;
+  sandbox.CleanroomLOD.update(1200);
+  sandbox.animateEffects(0, 0.016);
+  assert.equal(light.visible, true);
+  assert.equal(light.intensity, 3, 'Near LOD must restore the latest animated intensity');
+});
+
+test('LOD automatically selects Quest thresholds for active XR or a Quest browser', () => {
+  const scene = createSceneObject();
+  const renderer = { xr: { isPresenting: false } };
+  const navigator = { userAgent: 'Desktop Browser' };
+  const sandbox = {
+    THREE: { SphereGeometry },
+    scene,
+    machines: [],
+    player: { position: { x: 0, z: 0 } },
+    status: [],
+    designWorld: { active: false },
+    renderer,
+    navigator,
+    performance: { now: () => 1000 },
+    Math, Array, Object, Set, Map, WeakMap, Number
+  };
+  vm.runInNewContext(source, sandbox);
+  sandbox.CleanroomLOD.init();
+  assert.equal(sandbox.CleanroomLOD.getStats().profile, 'desktop');
+
+  renderer.xr.isPresenting = true;
+  sandbox.CleanroomLOD.update(1100);
+  assert.equal(sandbox.CleanroomLOD.getStats().profile, 'quest');
+
+  renderer.xr.isPresenting = false;
+  navigator.userAgent = 'OculusBrowser';
+  sandbox.CleanroomLOD.update(1200);
+  assert.equal(sandbox.CleanroomLOD.getStats().profile, 'quest');
+
+  navigator.userAgent = 'Desktop Browser';
+  sandbox.CleanroomLOD.update(1300);
+  assert.equal(sandbox.CleanroomLOD.getStats().profile, 'desktop');
+});

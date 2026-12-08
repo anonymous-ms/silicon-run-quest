@@ -23,12 +23,19 @@
   };
 
   let activeProfile = 'desktop';
+  let profileOverride = null;
   const machineRecords = [];
   const ceilingLights = [];
   const stats = { near: 0, mid: 0, far: 0, activeLights: 0 };
   const geometryVariants = new WeakMap();
   let initialized = false;
   let lastUpdateAt = 0;
+
+  function getAutomaticProfile() {
+    const xrActive = typeof renderer !== 'undefined' && !!renderer?.xr?.isPresenting;
+    const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    return xrActive || /Quest|OculusBrowser/i.test(userAgent) ? 'quest' : 'desktop';
+  }
 
   function makePrimitiveGeometry(geometry, tier) {
     const p = geometry.parameters;
@@ -143,6 +150,7 @@
     m.group.children.forEach(child => {
       if (keepVisible.has(child)) return;
       if (child.isPointLight) {
+        child.userData.cleanroomLodIntensity = child.intensity;
         lights.push(child);
         return;
       }
@@ -179,11 +187,10 @@
     const showFine = tier === 'near';
     for (const obj of rec.midDetails) obj.visible = showMid;
     for (const obj of rec.fineDetails) obj.visible = showFine;
-    // Keep near machine chamber lights in the renderer's stable light set.
-    // Process state changes only their intensity, avoiding shader recompilation
-    // when a machine transitions from idle to running.
+    // Keep chamber lights in the renderer's stable light set to avoid shader variants.
     for (const light of rec.lights) {
-      light.visible = tier === 'near';
+      light.visible = true;
+      light.intensity = tier === 'near' ? light.userData.cleanroomLodIntensity : 0;
     }
     for (const { mesh, variants } of rec.geometryLods) {
       const geometry = variants[tier] || variants.near;
@@ -196,6 +203,7 @@
     if (now - lastUpdateAt < 90) return;
     lastUpdateAt = now;
 
+    if (profileOverride === null) activeProfile = getAutomaticProfile();
     const inDesignWorld = typeof designWorld !== 'undefined' && !!designWorld?.active;
     const prof = PROFILES[activeProfile] || PROFILES.desktop;
     const px = player.position.x, pz = player.position.z;
@@ -244,6 +252,22 @@
       if (rec) machineRecords.push(rec);
     });
 
+    if (typeof animateEffects === 'function') {
+      const previousAnimateEffects = animateEffects;
+      animateEffects = function (t, dt) {
+        previousAnimateEffects(t, dt);
+        for (const rec of machineRecords) {
+          for (const light of rec.lights) {
+            if (Number.isFinite(light.intensity)) {
+              light.userData.cleanroomLodIntensity = light.intensity;
+            }
+            light.visible = true;
+            if (rec.tier !== 'near') light.intensity = 0;
+          }
+        }
+      };
+    }
+
     scene.traverse(obj => {
       if (obj.isPointLight && obj.parent === scene && obj.position?.y > 3.1) {
         ceilingLights.push(obj);
@@ -262,6 +286,7 @@
 
   function setLodProfile(profileName) {
     if (!PROFILES[profileName]) return activeProfile;
+    profileOverride = profileName;
     activeProfile = profileName;
     lastUpdateAt = 0;
     update(performance.now());

@@ -192,9 +192,18 @@
     const show = !!state.started && !state.completed && !renderer?.xr?.isPresenting;
     strip.classList.toggle('visible', show);
     if (!show) return;
-    const sig = stations.map((_, i) => `${i}:${status[i]?.state}:${Math.round(state.records[i]?.score || 0)}:${state.current}`).join('|');
+    const sig = `${childModeEnabled}:${state.runStart}:${state.awaitingDelivery}:`+stations.map((_, i) => `${i}:${status[i]?.state}:${Math.round(state.records[i]?.score || 0)}:${state.current}`).join('|');
     if (sig === lastStripSig) return;
     lastStripSig = sig;
+    if(childModeEnabled){
+      const items=[
+        {label:'Pick up',done:!!state.runStart,active:!state.runStart},
+        ...CHILD_STAGES.map((index,position)=>({label:['Blue furnace','Coat wafer','Warm oven'][position],done:!!state.records[index],active:state.current===index&&!state.records[index]&&!!state.runStart})),
+        {label:'Deliver',done:state.completed,active:state.awaitingDelivery}
+      ];
+      strip.innerHTML=items.map((item,index)=>`<span class="proc-step${item.done?' done':item.active?' active':''}">${index+1} ${item.label}${item.done?' ✓':''}</span>`).join('<span class="proc-arrow">›</span>');
+      return;
+    }
     const shortTag = ['Design', 'Oxide', 'Coat', 'Bake', 'Align', 'Dev', 'Etch', 'Implant', 'RTA', 'Metal', 'Probe'];
     strip.innerHTML = stations.map((s, i) => {
       const st = status[i];

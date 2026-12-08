@@ -15,6 +15,21 @@ const getHandGrab=c=>parallel.grabs.get(handKey(c))||null;
 const setHandGrab=(c,grab)=>{const key=handKey(c);parallel.grabs.set(key,grab);phys.grab=grab};      
 const clearHandGrab=c=>{const key=handKey(c),grab=parallel.grabs.get(key);parallel.grabs.delete(key);if(phys.grab===grab)phys.grab=null;return grab};      
 const runningCycles=()=>status.map((st,i)=>st.cycle?{i,cycle:st.cycle}:null).filter(Boolean);      
+function nextFabricationStage(index){if(!childModeEnabled)return index+1;const position=CHILD_STAGES.indexOf(index);return position>=0&&position<CHILD_STAGES.length-1?CHILD_STAGES[position+1]:stations.length}
+function releaseMultiSlotWafer(machine,body,index){
+  machine.bodies=machine.bodies.filter(loaded=>loaded!==body);
+  machine.body=machine.bodies[0]||null;
+  const slot=machine.waferSlots.find(item=>item.index===body.slotIndex);
+  if(slot)slot.wafer.visible=false;
+  body.machineIndex=null;
+  body.slotIndex=null;
+  body.nextStage=nextFabricationStage(index);
+  if(body.nextStage>=stations.length){
+    body.readyForDelivery=true;
+    state.awaitingDelivery=true;
+    toast(childModeEnabled?'Your wafer is ready. Carry it to the green delivery pad.':`${body.lotId} is ready for delivery.`)
+  }
+}
 const carriedWafers=()=>parallel.wafers.filter(w=>w.heldBy!=null&&!w.broken);      
 function syncActiveWafer(body){      
   if(!body)return;      
@@ -88,6 +103,13 @@ function spawnStockWafer(force=false){
   parallel.stockRespawnAt=0;      
   if(!state.runStart)state.runStart=performance.now();      
   status.forEach((st,i)=>{if(st.state==='locked'){st.state='ready';setLamp(i)}});      
+  if(childModeEnabled){
+    body.pattern='Logic grid';body.nextStage=1;body.startedAt=body.startedAt||performance.now();
+    body.records[0]={score:100,metric:24,ratio:1,processSeconds:24,deviations:[],values:{pattern:'Logic grid',regressionScore:100,circuitScore:100,layoutScore:100,layoutNets:3,metalLayers:2,childPreset:true}};
+    status[0].state='complete';status[0].metric=24;status[0].score=100;status[0].deviations=[];setLamp(0);
+    status.forEach((st,i)=>{if(i>0&&!CHILD_STAGES.includes(i)){st.state='locked';setLamp(i)}});
+    syncActiveWafer(body);
+  }
   toast('A fresh blank wafer is offered by the stock robot arm.');      
   return body      
 }      
@@ -95,7 +117,11 @@ function nearestAvailableWafer(c,max=phys.pinchDistance){
   const p=pinchWorld(c);      
   let best=null,d=max;      
   for(const body of parallel.wafers){      
-    if(body.broken||body.grabbable===false||body.heldBy!=null||body.machineIndex!=null||!body.view.visible)continue;      
+    if(body.broken||body.grabbable===false||body.heldBy!=null||!body.view.visible)continue;
+    if(body.machineIndex!=null){
+      const st=status[body.machineIndex];
+      if(!st||!['done','unloadedDoorOpen'].includes(st.state)||st.doorAmount<=.45)continue
+    }
     const q=body.view.getWorldPosition(new THREE.Vector3()),n=p.distanceTo(q);      
     if(n<=d){d=n;best={body,distance:n,point:q}}      
   }      
@@ -142,7 +168,8 @@ updateStockSupply=function(now){
   if(stockMachine)stockMachine._lastSupplyAt=now;      
   if(typeof updateStockRobot==='function')updateStockRobot(dt);      
   const ready=stockWafer();      
-  if(!ready&&stockMachine?.robot?.phase==='offering')spawnStockWafer();      
+  const childHasActiveWafer=childModeEnabled&&(state.completed||parallel.wafers.some(body=>!body.broken&&!body.completed));
+  if(!ready&&!childHasActiveWafer&&stockMachine?.robot?.phase==='offering')spawnStockWafer();
   const activeReady=stockWafer();      
   phys.stockReady=activeReady?.view||null;      
   phys.waferStaged=!!activeReady;      
@@ -168,24 +195,35 @@ dispenseWafer=function(){
   status.forEach((st,i)=>{if(st.state==='locked'){st.state='ready';setLamp(i)}});      
   const body=spawnStockWafer();      
   if(body)syncActiveWafer(body);      
-  toast('Unlimited wafer supply enabled. Pick up the blank with either trigger.');      
+  toast(childModeEnabled?'Your wafer is ready. Pick it up with either trigger.':'Unlimited wafer supply enabled. Pick up the blank with either trigger.');
   updateAll()      
 };      
 const WAFER_SNAP_RADIUS=.22;
+const machineWaferBodies=machine=>machine?.waferSlots?.length?(machine.bodies||[]):machine?.body?[machine.body]:[];
+const machineWaferVisual=(machine,body)=>machine?.waferSlots?.length?machine.waferSlots.find(slot=>slot.index===body?.slotIndex)?.wafer:machine?.wafer;
+function availableMachineSlots(machine){
+  if(machine?.waferSlots?.length){
+    const occupied=new Set((machine.bodies||[]).map(body=>body.slotIndex));
+    return machine.waferSlots.filter(slot=>!occupied.has(slot.index))
+  }
+  return machine?.wafer&&!machine.body?[{index:0,wafer:machine.wafer,snapRadius:WAFER_SNAP_RADIUS}]:[]
+}
 function machineAcceptanceAtPoint(body,point){
   if(!body||body.broken||!point)return null;
   let best=null,bestDistance=WAFER_SNAP_RADIUS;
   for(let i=0;i<stations.length;i++){
     const machine=machines[i+1],st=status[i];
-    if(!machine||machine.kind!=='fabrication'||st.state!=='ready'||st.doorAmount<=.45||machine.body||!machine.wafer)continue;
-    const target=machine.wafer.getWorldPosition(new THREE.Vector3());
-    const distance=point.distanceTo(target);
-    if(distance<=bestDistance){
-      bestDistance=distance;
-      best={i,machine,st,target,quaternion:machine.wafer.getWorldQuaternion(new THREE.Quaternion()),radius:WAFER_SNAP_RADIUS};
+    const canLoad=machine?.waferSlots?.length?['ready','loadedDoorOpen','loaded'].includes(st.state):st.state==='ready';
+    if(!machine||machine.kind!=='fabrication'||!canLoad||st.doorAmount<=.45)continue;
+    for(const slot of availableMachineSlots(machine)){
+      const target=slot.wafer.getWorldPosition(new THREE.Vector3()),distance=point.distanceTo(target),radius=slot.snapRadius??WAFER_SNAP_RADIUS;
+      if(distance<=radius&&distance<bestDistance){
+        bestDistance=distance;
+        best={i,machine,st,slot,target,quaternion:slot.wafer.getWorldQuaternion(new THREE.Quaternion()),radius};
+      }
     }
   }
-  if(typeof deliveryStation!=='undefined'&&deliveryStation?.locator&&!body.completed&&(body.nextStage>=stations.length||body.records?.some(Boolean))){
+  if(typeof deliveryStation!=='undefined'&&deliveryStation?.locator&&!body.completed&&(childModeEnabled?body.nextStage>=stations.length:body.nextStage>=stations.length||body.records?.some(Boolean))){
     const target=deliveryStation.locator.getWorldPosition(new THREE.Vector3());
     const distance=point.distanceTo(target);
     if(distance<=bestDistance){
@@ -241,7 +279,9 @@ grabWafer=function(c){
   if(wasStaged&&stockMachine?.robot){stockMachine.robot.phase='animating';stockMachine.robot.t=0}      
   if(body.machineIndex!=null){      
     const i=body.machineIndex;      
-    if(status[i].state==='done')status[i].state='unloadedDoorOpen'      
+    if(status[i].state==='done')status[i].state='unloadedDoorOpen';
+    const machine=machines[i+1];
+    if(machine?.waferSlots?.length)releaseMultiSlotWafer(machine,body,i)
   }      
   const grab={kind:'wafer',controller:c,body,last:pinchWorld(c).clone(),velocity:new THREE.Vector3(),snappedStation:null};      
   setHandGrab(c,grab);      
@@ -288,13 +328,17 @@ tryPlaceWafer=function(body=parallel.active){
     finishLot(body);      
     return true      
   }      
-  const {i,machine,st}=accepted;      
+  const {i,machine,st,slot}=accepted;
   body.dynamic=false;      
   body.machineIndex=i;      
+  if(machine.waferSlots?.length){
+    body.slotIndex=slot.index;
+    machine.bodies.push(body);
+    machine.body=machine.bodies[0]
+  }else machine.body=body;
   body.view.visible=false;      
-  machine.body=body;      
-  machine.wafer.visible=true;      
-  refreshWaferVisual(machine.wafer);      
+  slot.wafer.visible=true;
+  refreshWaferVisual(slot.wafer);
   st.state='loadedDoorOpen';      
   syncActiveWafer(body);      
   toast(`${body.lotId} seated in ${stations[i].name}.`);      
@@ -304,17 +348,19 @@ tryPlaceWafer=function(body=parallel.active){
 };      
 exposeCompletedWafer=function(){      
   status.forEach((st,i)=>{      
-    const machine=machines[i+1],body=machine?.body;      
-    if(st.state!=='done'||st.doorAmount<=.45||!body||body.heldBy!=null||body.broken)return;      
-    if(!body.view.visible){      
-      const wp=machine.wafer.getWorldPosition(new THREE.Vector3());      
-      const wq=machine.wafer.getWorldQuaternion(new THREE.Quaternion());      
-      machine.wafer.visible=false;      
-      body.view.position.copy(wp);      
-      body.view.quaternion.copy(wq);      
-      body.view.visible=true;      
-      body.dynamic=false      
-    }      
+    const machine=machines[i+1];
+    if(!['done','unloadedDoorOpen'].includes(st.state))return;
+    for(const body of machineWaferBodies(machine)){
+      const wafer=machineWaferVisual(machine,body);
+      if(!wafer||body.heldBy!=null||body.broken||(!body.view.visible&&st.doorAmount<=.45))continue;
+      const wp=wafer.getWorldPosition(new THREE.Vector3());
+      const wq=wafer.getWorldQuaternion(new THREE.Quaternion());
+      wafer.visible=false;
+      body.view.position.copy(wp);
+      body.view.quaternion.copy(wq);
+      body.view.visible=true;
+      body.dynamic=false;
+    }
   })      
 };      
 function arcShardGeometry(inner=.09,outer=.28,start=0,length=1){      
@@ -346,6 +392,12 @@ function crackedFragmentGeometry(radius=.08){
 }      
 shatterWafer=function(body,point,impact){      
   if(!body||body.broken)return;      
+  if(childModeEnabled){
+    if(body.machineIndex!=null){const machine=machines[body.machineIndex+1];if(machine?.body===body){machine.body=null;machine.wafer.visible=false;status[body.machineIndex].state='ready'}}
+    body.machineIndex=null;body.heldBy=null;body.dynamic=false;body.staged=false;body.broken=false;body.view.visible=true;
+    body.view.position.y=Math.max(body.view.position.y,.45);body.velocity.set(0,0,0);body.acceleration.set(0,0,0);body.angularVelocity.set(0,0,0);
+    syncActiveWafer(body);toast('The wafer landed safely. Pick it up and keep going.');pulseXR(.2,28);return;
+  }
   body.broken=true;      
   body.dynamic=false;      
   body.heldBy=null;      
@@ -670,7 +722,7 @@ updateXRMovement=function(dt,now){
   const sources=[...session.inputSources];let left=null,right=null;      
   for(const src of sources){if(src.handedness==='left')left=src;if(src.handedness==='right')right=src}      
   xrLeftSource=left||xrLeftSource;xrRightSource=right||xrRightSource;      
-  const lg=left?.gamepad,rg=right?.gamepad,sprint=parallel.sprintHeld||!!rg?.buttons?.[1]?.pressed,speed=sprint?4.9:2.45;      
+  const lg=left?.gamepad,rg=right?.gamepad,sprint=!childModeEnabled&&(parallel.sprintHeld||!!rg?.buttons?.[1]?.pressed),speed=childModeEnabled?1.65:sprint?4.9:2.45;
   if(lg&&lg.axes.length>=4){      
     let sx=lg.axes[2]||0,sy=lg.axes[3]||0;      
     if(Math.abs(sx)<.15)sx=0;if(Math.abs(sy)<.15)sy=0;      
@@ -713,7 +765,11 @@ buttonHint=function(d){
   const locked=typeof isDoorLocked==='function'?isDoorLocked(d.machineIndex):status[d.machineIndex]?.state==='running';      
   if(d.action==='door')return locked?'Door is locked while the machine is running — press STOP first':'Pull or click the 3D door handle to open or close this machine';      
   const st=status[d.machineIndex],machine=machines[d.machineIndex+1];      
-  if(d.action==='chamber')return st.doorAmount>.92?(machine.body?'Remove or inspect the machine wafer':'Insert the wafer for this process stage'):'Open the door first';      
+  if(d.action==='chamber'){
+    if(st.doorAmount<=.92)return'Open the door first';
+    if(machine.waferSlots?.length)return st.state==='done'?'Remove the finished wafers':availableMachineSlots(machine).length?'Place a wafer in any empty boat position':'All boat positions are occupied';
+    return machine.body?'Remove or inspect the machine wafer':'Insert the wafer for this process stage'
+  }
   if(d.action==='start')return'Requires a loaded wafer and fully closed door';      
   if(d.action==='stop')return'Requires this machine to be running with its door closed';      
   if(d.action==='emergencyStop')return'Stops the active process immediately';
@@ -724,8 +780,11 @@ buttonEnabled=function(d){
   if(d.kind!=='machine')return true;      
   const i=d.machineIndex,st=status[i],machine=machines[i+1],body=machine?.body;      
   if(d.action==='door')return !(typeof isDoorLocked==='function'?isDoorLocked(i):st?.state==='running');      
-  if(d.action==='chamber')return st.doorAmount>.92&&((st.state==='ready'&&!body&&carriedWafers().length>0)||(st.state==='done'&&!!body));      
-  if(d.action==='start')return machine?.kind==='fabrication'&&st.state==='loaded'&&!!body&&!!machine.wafer?.visible&&st.doorAmount<=5/90;      
+  if(d.action==='chamber'){
+    const canLoad=machine?.waferSlots?.length?['ready','loadedDoorOpen','loaded'].includes(st.state)&&availableMachineSlots(machine).length>0&&carriedWafers().length>0:st.state==='ready'&&!body&&carriedWafers().length>0;
+    return st.doorAmount>.92&&(canLoad||st.state==='done'&&machineWaferBodies(machine).length>0)
+  }
+  if(d.action==='start')return machine?.kind==='fabrication'&&st.state==='loaded'&&machineWaferBodies(machine).length>0&&machineWaferBodies(machine).every(wafer=>machineWaferVisual(machine,wafer)?.visible)&&st.doorAmount<=5/90;
   if(d.action==='stop')return st.state==='running'&&st.doorAmount<.02&&!!st.cycle&&performance.now()-st.cycle.start>400;      
   if(d.action==='emergencyStop')return st.state==='running'&&!!st.cycle;
   return false      
@@ -748,43 +807,46 @@ loadWafer=function(i){
   if(grab)clearHandGrab(grab.controller);      
   body.heldBy=null;      
   detachPreserve(body.view,scene);      
-  const machine=machines[i+1],target=machine.wafer.getWorldPosition(new THREE.Vector3());      
+  const machine=machines[i+1],slots=availableMachineSlots(machine),bodyPosition=body.view.getWorldPosition(new THREE.Vector3());
+  if(!slots.length){toast('There is no empty wafer position in that machine.','warn');return}
+  const slot=slots.reduce((nearest,candidate)=>candidate.wafer.getWorldPosition(new THREE.Vector3()).distanceTo(bodyPosition)<nearest.wafer.getWorldPosition(new THREE.Vector3()).distanceTo(bodyPosition)?candidate:nearest),target=slot.wafer.getWorldPosition(new THREE.Vector3());
   body.view.position.copy(target);      
   body.view.visible=true;      
   tryPlaceWafer(body)      
 };      
 unloadWafer=function(i){exposeCompletedWafer();toast('Completed wafer exposed for direct pickup.')};      
 startProcess=function(i){      
-  const st=status[i],station=stations[i],machine=machines[i+1],body=machine?.body;      
-  if(!machine||machine.kind!=='fabrication'||!body||!machine.wafer?.visible||st.state!=='loaded'||st.doorAmount>5/90||st.cycle){      
+  const st=status[i],station=stations[i],machine=machines[i+1],bodies=machineWaferBodies(machine);
+  if(!machine||machine.kind!=='fabrication'||!bodies.length||!bodies.every(body=>machineWaferVisual(machine,body)?.visible)||st.state!=='loaded'||st.doorAmount>5/90||st.cycle){
     toast('Load a wafer and close the door before starting '+(station?.name||'this station')+'.','warn');      
     return false      
   }      
-  syncActiveWafer(body);      
+  if(childModeEnabled)st.values=Object.fromEntries(station.controls.map(control=>[control.key,control.target]));
+  syncActiveWafer(bodies[0]);
   st.state='running';st.metric=0;      
   st.cycle={i,start:performance.now(),processSeconds:0,timeScale:clamp(station.targetSeconds/8,3,25)};      
   state.cycle=st.cycle;      
   setLamp(i);      
   $('cycleBar').style.opacity='1';      
-  toast(`${station.name} started while other machines remain interactive.`);      
+  toast(childModeEnabled?'Machine started. It will stop automatically when ready.':`${station.name} started while other machines remain interactive.`);
   updateAll();      
   return true      
 };      
 stopProcess=function(i){      
-  const st=status[i],station=stations[i],body=machines[i+1].body;      
-  if(!st.cycle||!body)return;      
-  syncActiveWafer(body);      
+  const st=status[i],station=stations[i],machine=machines[i+1],bodies=machineWaferBodies(machine),body=bodies[0];
+  if(!st.cycle||!bodies.length)return;
+  syncActiveWafer(bodies[0]);
   const activityTime=performance.now()-st.cycle.start;
   const result=scoreProcess(i);      
   st.score=result.score;st.deviations=result.deviations;st.state='done';      
-  body.records[i]={score:result.score,metric:st.metric,ratio:st.metric/station.metric.target,values:{...st.values},deviations:result.deviations,processSeconds:st.cycle.processSeconds,elapsedMs:activityTime};  
+  for(const body of bodies)body.records[i]={score:result.score,metric:st.metric,ratio:st.metric/station.metric.target,values:{...st.values},deviations:result.deviations,processSeconds:st.cycle.processSeconds,elapsedMs:activityTime};
   recordActivity(station.short,activityTime,result.score,body.lotId);
   if(i===0)body.pattern=st.values.pattern;      
   st.cycle=null;      
   state.cycle=runningCycles()[0]?.cycle||null;      
   state.records=body.records;state.pattern=body.pattern;      
-  setLamp(i);refreshWaferVisual(machines[i+1].wafer);      
-  toast(`${station.short}: ${result.score.toFixed(0)}% recorded for ${body.lotId}. Open the door and collect it.`,result.score>=80?'':result.score>=60?'warn':'bad');      
+  setLamp(i);for(const body of bodies){const wafer=machineWaferVisual(machine,body);if(wafer)refreshWaferVisual(wafer)}
+  toast(childModeEnabled?'Machine finished! Open the door and pick up your wafer.':`${station.short}: ${result.score.toFixed(0)}% recorded for ${body.lotId}. Open the door and collect it.`,result.score>=80?'':result.score>=60?'warn':'bad');
   updateAll()      
 };      
 updateCycle=function(now){      
@@ -795,7 +857,8 @@ updateCycle=function(now){
     cycle.processSeconds=(now-cycle.start)/1000*cycle.timeScale;      
     st.metric=calculateMetric(i,cycle.processSeconds);      
     updateModelReadouts(i);
-    const m=machines[i+1];if(m?.wafer)refreshWaferVisual(m.wafer,i,st.metric/station.metric.target,st.values);      
+    const m=machines[i+1];for(const body of machineWaferBodies(m)){const wafer=machineWaferVisual(m,body);if(wafer?.visible)refreshWaferVisual(wafer,i,st.metric/station.metric.target,st.values)}
+    if(childModeEnabled&&st.metric>=station.metric.target){stopProcess(i);return}
     active.push({i,cycle,station,st})      
   });      
   state.cycle=active[0]?.cycle||null;      
@@ -809,11 +872,18 @@ updateCycle=function(now){
   updateMachineGui()      
 };      
 completeStage=function(i){      
-  const st=status[i],machine=machines[i+1],body=machine.body;      
+  const st=status[i],machine=machines[i+1];
+  if(machine.waferSlots?.length){
+    if(machine.bodies.length){st.state='done';setLamp(i);updateAll();return}
+    st.state='ready';st.metric=0;st.score=null;st.deviations=[];st.cycle=null;
+    st.values=Object.fromEntries(stations[i].controls.map(c=>[c.key,c.initial]));
+    setLamp(i);updateAll();return
+  }
+  const body=machine.body;
   if(!body)return;      
   machine.body=null;      
   body.machineIndex=null;      
-  body.nextStage=i+1;      
+  body.nextStage=nextFabricationStage(i);
   st.state='ready';st.metric=0;st.score=null;st.deviations=[];st.cycle=null;      
   st.values=Object.fromEntries(stations[i].controls.map(c=>[c.key,c.initial]));      
   setLamp(i);      
@@ -821,8 +891,8 @@ completeStage=function(i){
   if(body.nextStage>=stations.length){      
     body.readyForDelivery=true;      
     state.awaitingDelivery=true;      
-    toast(`${body.lotId} final stage complete! Place the wafer onto the Final Delivery Bench at the far end of the cleanroom.`);      
-  }else toast(`${body.lotId} released for ${stations[body.nextStage].name}.`);      
+    toast(childModeEnabled?'Your wafer is ready. Carry it to the green delivery pad.':`${body.lotId} final stage complete! Place the wafer onto the Final Delivery Bench at the far end of the cleanroom.`);
+  }else toast(childModeEnabled?'Wafer ready. Pick it up and follow the green marker.':`${body.lotId} released for ${stations[body.nextStage].name}.`);
   updateAll()      
 };      
 finishLot=function(body=parallel.active){      
@@ -839,6 +909,10 @@ finishLot=function(body=parallel.active){
 const v5ActivateFocused=activateFocused;      
 activateFocused=function(){      
   const object=state.focus,data=object?.userData;      
+  if(data?.kind==='machine'&&data.machineIndex!=null&&data.action==='chamber'&&machines[data.machineIndex+1]?.waferSlots?.length&&['loadedDoorOpen','loaded'].includes(status[data.machineIndex].state)){
+    if(buttonEnabled(data))loadWafer(data.machineIndex);else toast('Control interlocked: '+buttonHint(data),'warn');
+    return
+  }
   if(data?.kind==='machine'&&data.machineIndex!=null){      
     const body=machines[data.machineIndex+1]?.body;      
     if(body)syncActiveWafer(body)      
@@ -864,10 +938,10 @@ newRun=function(){
   for(const body of [...parallel.wafers])removeParallelWafer(body);      
   for(const shard of [...waferShards])shard.mesh.parent?.remove(shard.mesh);      
   waferShards.length=0;parallel.grabs.clear();parallel.active=null;parallel.stockRespawnAt=0;parallel.sprintHeld=false;      
-  machines.slice(1).forEach(machine=>{machine.body=null;machine.wafer.visible=false});      
+  machines.slice(1).forEach(machine=>{machine.body=null;machine.bodies?.splice(0);if(machine.waferSlots?.length)machine.waferSlots.forEach(slot=>slot.wafer.visible=false);else machine.wafer.visible=false});
   v5NewRun();      
   status.forEach((st,i)=>{st.state='ready';st.cycle=null;setLamp(i)});      
   state.completed=false;state.cycle=null;state.runStart=0;state.carrying=false;state.waferBroken=false;      
-  toast('Parallel cleanroom ready. Dispense wafers without a population limit.');      
+  toast(childModeEnabled?'Ready for one wafer at a time. Follow the green marker.':'Parallel cleanroom ready. Dispense wafers without a population limit.');
   updateAll()      
 };  

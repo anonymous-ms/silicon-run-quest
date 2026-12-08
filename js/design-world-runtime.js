@@ -313,7 +313,7 @@ function grabDesktopWafer(){
   if(!desktopGripEnabled()||getHandGrab(desktopGrip.controller))return false;const near=nearestDesktopWafer();if(!near)return false;
   const body=near.body,anchor=desktopGrip.anchor,sourceMachineIndex=body.machineIndex;desktopGrip.desiredDepth=desktopGrip.depth;desktopGrip.wheelRemainder=0;anchor.position.z=-desktopGrip.desiredDepth;const target=anchor.getWorldPosition(new THREE.Vector3());detachPreserve(body.view,scene);body.view.position.copy(target);body.view.scale.setScalar(1);
   const wasStaged=!!body.staged;body.dynamic=false;body.staged=false;body.heldBy='mouse';if(phys.stockReady===body.view)phys.stockReady=null;if(wasStaged&&stockMachine?.robot){stockMachine.robot.phase='animating';stockMachine.robot.t=0}
-  if(sourceMachineIndex!=null){const machine=machines[sourceMachineIndex+1];if(status[sourceMachineIndex].state==='done')status[sourceMachineIndex].state='unloadedDoorOpen';if(machine?.body===body){machine.body=null;machine.wafer.visible=false}body.machineIndex=null}
+  if(sourceMachineIndex!=null){const machine=machines[sourceMachineIndex+1];if(status[sourceMachineIndex].state==='done')status[sourceMachineIndex].state='unloadedDoorOpen';if(machine?.waferSlots?.length)releaseMultiSlotWafer(machine,body,sourceMachineIndex);else{if(machine?.body===body){machine.body=null;machine.wafer.visible=false}body.machineIndex=null}}
   const grab={kind:'wafer',controller:desktopGrip.controller,body,last:target.clone(),velocity:new THREE.Vector3(),slotMachineIndex:sourceMachineIndex,snappedStation:null};setHandGrab(desktopGrip.controller,grab);
   updateHeldWaferGrab(grab,0);
   syncActiveWafer(body);phys.waferEverPicked=true;if(phys.pickupGuide)phys.pickupGuide.visible=false;scheduleStockReplacement();desktopGrip.suppressClick=true;
@@ -378,18 +378,17 @@ updateDoors=function(dt){
   if(renderer.xr.isPresenting){v812UpdateDoors(dt);return}
   status.forEach((st,index)=>{const machine=machines[index+1];if(!machine||machine.kind!=='fabrication'||!machine.door)return;if(st.state==='running'){st.doorAmount=0;st.doorTarget=0;st.doorManual=false;phys.doorVelocities[index]=0;machine.door.rotation.y=0;if(machine.carriage){machine.carriage.position.z=machine.carriageClosedZ;updateCarriageCollider(machine)}return}let velocity=phys.doorVelocities[index]||0;
     const held=desktopDoorGrab?.index===index;
-    const manualSlider=!!machine.carriage&&st.doorManual,nearClosed=isDoorWithinMagnetDistance(machine,st,1.5);
-    const shouldMagnetClose=machine.carriage?manualSlider&&nearClosed:st.doorAmount>0&&st.doorAmount<DOOR_MAGNET_ANGLE&&st.doorTarget<=.5;
+    const manualSlider=!!machine.carriage&&st.doorManual,nearClosed=isDoorWithinMagnetDistance(machine,st,1.5),doorProgress=clamp(st.doorAmount/1.5,0,1);
+    const shouldMagnetClose=machine.carriage?manualSlider&&nearClosed:doorProgress>0&&doorProgress<DOOR_MAGNET_ANGLE&&st.doorTarget<=.5;
     if(!held&&st.doorAmount>0&&shouldMagnetClose&&velocity<=.65){
       velocity-=3.4*dt;if(velocity>0)velocity*=.45;
     }else{
-      if(!held&&!manualSlider)velocity+=((st.doorTarget>.5?1.5:0)-st.doorAmount)*10*dt;
-      velocity*=Math.exp(-dt*(held?1.9:4.2));
+      velocity*=Math.exp(-dt*(held?1.9:3.2));
     }
     st.doorAmount=clamp(st.doorAmount+velocity*dt,0,1.5);
     if((st.doorAmount<=.002&&!held&&velocity<=0)||(st.doorAmount===0&&velocity<0)){st.doorAmount=0;st.doorTarget=0;velocity=0}
     else if(st.doorAmount===1.5&&velocity>0){velocity=0}
-    phys.doorVelocities[index]=velocity;const doorProgress=clamp(st.doorAmount/1.5,0,1);if(!machine.carriage)machine.door.rotation.y=-doorProgress*(machine.doorMaxAngle||Math.PI/2);if(machine.carriage){machine.carriage.position.z=machine.carriageClosedZ+(machine.carriageOpenZ-machine.carriageClosedZ)*doorProgress;updateCarriageCollider(machine)}if(st.doorAmount===0){if(st.state==='loadedDoorOpen')st.state='loaded';else if(st.state==='unloadedDoorOpen')completeStage(index)}
+    phys.doorVelocities[index]=velocity;const updatedDoorProgress=clamp(st.doorAmount/1.5,0,1);if(!machine.carriage)machine.door.rotation.y=-updatedDoorProgress*(machine.doorMaxAngle||Math.PI/2);if(machine.carriage){machine.carriage.position.z=machine.carriageClosedZ+(machine.carriageOpenZ-machine.carriageClosedZ)*updatedDoorProgress;updateCarriageCollider(machine)}if(st.doorAmount===0){if(st.state==='loadedDoorOpen')st.state='loaded';else if(st.state==='unloadedDoorOpen')completeStage(index)}
   })
 };
 const v811PhysicalSystem=updatePhysicalSystem;

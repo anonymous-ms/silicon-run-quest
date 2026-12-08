@@ -264,8 +264,81 @@ function installHandAlignLaunchHook(){
   toast('Hand alignment debug hook active.');
 }
 
+function installMaskExposureTestHook(){
+  const index=stations.findIndex(station=>station.type==='aligner');
+  if(index<0)throw new Error('Mask exposure test hook could not find the aligner station.');
+  const machine=machines[index+1],st=status[index],effect=effects.find(item=>item.kind==='aligner'&&item.index===index);
+  if(!machine||!effect)throw new Error('Mask exposure test hook could not find the aligner geometry or animation.');
+  state.username='Lithography Test';
+  state.started=true;
+  if($('username'))$('username').value=state.username;
+  if($('operator'))$('operator').textContent=state.username;
+  if($('intro'))$('intro').style.display='none';
+  if($('xrButton'))$('xrButton').style.display='block';
+  newRun();
+  if(parallel.active){
+    parallel.active.nextStage=index;
+    parallel.active.view.visible=false;
+    syncActiveWafer(parallel.active);
+  }
+  state.current=index;
+  state.runStart=performance.now();
+  status.forEach((stationState,stationIndex)=>{stationState.state=stationIndex<index?'complete':stationIndex===index?'running':'locked';setLamp(stationIndex)});
+  st.doorAmount=0;st.doorTarget=0;st.values.line='365 nm I-line';
+  const timeScale=clamp(stations[index].targetSeconds/8,3,25),startProgress=.18;
+  st.cycle={i:index,start:performance.now()-(stations[index].targetSeconds*startProgress/timeScale*1000),processSeconds:0,timeScale};
+  state.cycle=st.cycle;
+  machine.wafer.position.copy(machine.waferHome);
+  machine.wafer.visible=true;
+  if(machine.door)machine.door.rotation.y=0;
+  const positionCamera=(distance=4)=>{
+    player.position.set(machine.world.x+distance,2.4,machine.world.z);
+    yaw=Math.PI/2;
+    pitch=-.1;
+    player.rotation.y=yaw;
+    camera.rotation.order='YXZ';
+    camera.rotation.x=pitch;
+  };
+  positionCamera();
+  refreshWaferVisual(machine.wafer,index,st.metric/stations[index].metric.target,st.values);
+  const previousAnimateEffects=animateEffects;
+  animateEffects=function(t,dt){
+    previousAnimateEffects(t,dt);
+    if(st.state==='running')refreshWaferVisual(machine.wafer,index,st.metric/stations[index].metric.target,st.values);
+  };
+  updateAll();
+  $('hudStage').textContent=stations[index].name;
+  $('objectiveMain').textContent='Align mask and expose wafer';
+  $('objectiveSub').textContent='The reticle aligns over the CCD wafer as the I-line shutter opens and the UV dose accumulates.';
+  if($('tutorialCoach'))$('tutorialCoach').hidden=true;
+  toast('Test hook active: Mask Aligner is aligning and exposing the CCD reticle.');
+  globalThis.__maskExposureTestHook={
+    stationIndex:index,
+    positionCamera,
+    setProgress:ratio=>{
+      const progress=clamp(Number(ratio)||0,0,1);
+      st.cycle.start=performance.now()-(stations[index].targetSeconds*progress/timeScale*1000);
+      st.metric=calculateMetric(index,stations[index].targetSeconds*progress);
+      refreshWaferVisual(machine.wafer,index,st.metric/stations[index].metric.target,st.values);
+    },
+    getState:()=>({
+      currentStationIndex:state.current,
+      stationState:st.state,
+      processSeconds:st.cycle?.processSeconds||0,
+      dose:st.metric,
+      reticleVisible:!!scene.getObjectByName('photomask-chrome-reticle'),
+      waferVisible:machine.wafer.visible,
+      exposureOpacity:machine.wafer.children.find(child=>child.userData.layer==='exposure')?.material.opacity||0,
+      shutterTravel:effect.shutter.position.x-effect.shutterHome.x,
+      beamOpacity:effect.beam.material.opacity,
+      uvLightIntensity:effect.light?.intensity||0,
+      stagePosition:effect.stage.position.toArray()
+    })
+  };
+}
 function installTestLaunchHook(){
   const hook=new URLSearchParams(location.search).get('test');
+  if(hook==='mask-exposure'){installMaskExposureTestHook();return}
   if(hook!=='oxidation-snap')return;
   state.username='TestOperator';
   if($('username'))$('username').value='TestOperator';
@@ -384,4 +457,51 @@ function installFeatureModules(){
   globalThis.CleanroomAudio?.init();
 }
 
-try{buildEnvironment();bind();setupLaunchMenu();installFeatureModules();updateBenchmark();updateActivityLeaderboard();stations.forEach((_,i)=>updateControlMeshes(i));installPhotoresistStation();installTestLaunchHook();installHandAlignLaunchHook();renderer.setAnimationLoop(loop)}catch(err){console.error(err);document.body.innerHTML=`<div style="padding:40px;color:white;font-family:system-ui"><h1>Simulator could not initialise</h1><p>${err.message}</p><p>WebGL is required.</p></div>`}
+function warmUpMachineRendering(){
+  if(typeof renderer==='undefined'||!renderer||typeof scene==='undefined'||!scene||typeof camera==='undefined'||!camera||
+    typeof renderer.compile!=='function'||typeof renderer.render!=='function'||
+    typeof renderer.setRenderTarget!=='function'||typeof THREE==='undefined'||typeof THREE.WebGLRenderTarget!=='function'||
+    typeof scene.updateMatrixWorld!=='function'||typeof camera.clone!=='function'||
+    renderer.xr?.isPresenting)return;
+  const machineRoots=machines.filter(machine=>machine?.kind==='fabrication'&&machine.group);
+  if(!machineRoots.length||machineRoots.some(machine=>typeof machine.group.traverse!=='function'||typeof machine.group.getWorldPosition!=='function'))return;
+  const visibility=[];
+  let target=null,previousTarget=null;
+  try{
+    machineRoots.forEach(machine=>machine.group.traverse(object=>{
+      visibility.push([object,object.visible]);
+      object.visible=true;
+    }));
+    scene.updateMatrixWorld(true);
+    target=new THREE.WebGLRenderTarget(16,16);
+    if(typeof renderer.getRenderTarget==='function')previousTarget=renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    for(const machine of machineRoots){
+      const aim=machine.group.getWorldPosition(new THREE.Vector3());
+      aim.y+=1.25;
+      const warmCamera=camera.clone();
+      warmCamera.position.set(aim.x-Math.sign(aim.x||1)*5,aim.y+1,aim.z+.15);
+      warmCamera.lookAt(aim);
+      warmCamera.updateMatrixWorld(true);
+      renderer.compile(scene,warmCamera);
+      renderer.render(scene,warmCamera);
+    }
+  }catch(error){
+    console.warn('Machine rendering warm-up failed; continuing without pre-warming.',error);
+  }finally{
+    for(let i=visibility.length-1;i>=0;i--){
+      visibility[i][0].visible=visibility[i][1];
+    }
+    scene.updateMatrixWorld(true);
+    if(target){
+      try{
+        renderer.setRenderTarget(previousTarget);
+      }catch(error){
+        console.warn('Could not restore the renderer target after warm-up.',error);
+      }
+      if(typeof target.dispose==='function')target.dispose();
+    }
+  }
+}
+
+try{buildEnvironment();bind();setupLaunchMenu();installFeatureModules();updateBenchmark();updateActivityLeaderboard();stations.forEach((_,i)=>updateControlMeshes(i));installPhotoresistStation();installTestLaunchHook();installHandAlignLaunchHook();warmUpMachineRendering();renderer.setAnimationLoop(loop)}catch(err){console.error(err);document.body.innerHTML=`<div style="padding:40px;color:white;font-family:system-ui"><h1>Simulator could not initialise</h1><p>${err.message}</p><p>WebGL is required.</p></div>`}

@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),lerp=(a,b,t)=>a+(b-a)*t;        
 const C={cyan:0x53e7ff,blue:0x177ddc,controlBlue:0x165b9c,white:0xe9f7fb,dark:0x07121d,orange:0xff9d3c,amber:0xffcf56,violet:0xb16cff,green:0x67f6a3,red:0xff5f73,magenta:0xff4fe1,startGreen:0x18df5c,startGreenIdle:0x11592b,stopRed:0xff2e43,stopRedIdle:0x6b1822,guideBright:0xb8ff1a,guideTurn:0xffd829};
 const DOOR_MAGNET_ANGLE=5/90,DOOR_MAGNET_DISTANCE_RATIO=.1;
+const CHILD_STAGES=[1,2,3];
 const num=(key,label,min,max,step,target,tol,unit,initial,style='dial',weight=1)=>({kind:'number',key,label,min,max,step,target,tol,unit,initial,style,weight});
 const choice=(key,label,options,target,initial,weight=1)=>({kind:'choice',key,label,options,target,initial,style:'dial',weight});
 const stations=[
@@ -30,18 +31,20 @@ const XR_HAND_ZERO_POSE={
 };
 const PREFERENCES_KEY='siliconRunPreferencesV1',ACTIVITY_RECORDS_KEY='waferFabActivitiesV1',GUI_TEXT_SIZES=[5,8,12,20,30,50];
 const userPreferences=loadUserPreferences();
+let childModeEnabled=userPreferences.childMode;
 let tutorialMode=false,tutorialLastObjective='',tutorialDismissed=false;
-function loadUserPreferences(){try{const value=JSON.parse(localStorage.getItem(PREFERENCES_KEY)||'{}'),guiTextSize=GUI_TEXT_SIZES.includes(Number(value.guiTextSize))?Number(value.guiTextSize):12;return{username:String(value.username||''),lookSensitivity:clamp(Number(value.lookSensitivity)||1,.5,2),tutorialHints:value.tutorialHints!==false,guiTextSize,developerPanel:value.developerPanel===true,debugHitboxes:value.debugHitboxes===true,debugNormals:value.debugNormals===true,debugWireframe:value.debugWireframe===true}}catch{return{username:'',lookSensitivity:1,tutorialHints:true,guiTextSize:12,developerPanel:false,debugHitboxes:false,debugNormals:false,debugWireframe:false}}}
+function loadUserPreferences(){try{const value=JSON.parse(localStorage.getItem(PREFERENCES_KEY)||'{}'),guiTextSize=GUI_TEXT_SIZES.includes(Number(value.guiTextSize))?Number(value.guiTextSize):12;return{username:String(value.username||''),lookSensitivity:clamp(Number(value.lookSensitivity)||1,.5,2),tutorialHints:value.tutorialHints!==false,guiTextSize,childMode:value.childMode===true,developerPanel:value.developerPanel===true,debugHitboxes:value.debugHitboxes===true,debugNormals:value.debugNormals===true,debugWireframe:value.debugWireframe===true}}catch{return{username:'',lookSensitivity:1,tutorialHints:true,guiTextSize:12,childMode:false,developerPanel:false,debugHitboxes:false,debugNormals:false,debugWireframe:false}}}
 function saveUserPreferences(){try{localStorage.setItem(PREFERENCES_KEY,JSON.stringify(userPreferences))}catch{}}
 const GUI_TEXT_SCALE=[.72,.84,1,1.14,1.3,1.5];
 let desktopDeveloperBuffer='',desktopDeveloperBufferAt=0,xrPausePage='pause';
 let fpsFrameCount=0,fpsSampleAt=0,currentFPS=0;
-function applyGuiTextSize(size=userPreferences.guiTextSize){const index=Math.max(0,GUI_TEXT_SIZES.indexOf(Number(size)));document.documentElement.style.setProperty('--gui-scale',String(GUI_TEXT_SCALE[index]));if($('guiTextSize'))$('guiTextSize').value=String(index);if($('guiTextSizeValue'))$('guiTextSizeValue').textContent=String(GUI_TEXT_SIZES[index])}
+function guiTextScale(){return GUI_TEXT_SCALE[Math.max(childModeEnabled?3:0,GUI_TEXT_SIZES.indexOf(userPreferences.guiTextSize))]}
+function applyGuiTextSize(size=userPreferences.guiTextSize){const index=Math.max(0,GUI_TEXT_SIZES.indexOf(Number(size)));document.documentElement.style.setProperty('--gui-scale',String(GUI_TEXT_SCALE[Math.max(childModeEnabled?3:0,index)]));if($('guiTextSize'))$('guiTextSize').value=String(index);if($('guiTextSizeValue'))$('guiTextSizeValue').textContent=String(GUI_TEXT_SIZES[index])}
 function setGuiTextSize(size){const index=typeof size==='number'&&Number.isInteger(size)&&size>=0&&size<GUI_TEXT_SIZES.length?size:GUI_TEXT_SIZES.indexOf(Number(size));if(index<0)return;userPreferences.guiTextSize=GUI_TEXT_SIZES[index];applyGuiTextSize();saveUserPreferences();if(renderer?.xr?.isPresenting){drawXRHandset(performance.now());drawXRPauseOverlay()}}
 function adjustGuiTextSize(delta){const current=Math.max(0,GUI_TEXT_SIZES.indexOf(userPreferences.guiTextSize));setGuiTextSize(clamp(current+delta,0,GUI_TEXT_SIZES.length-1))}
 function toggleDeveloperPanel(){userPreferences.developerPanel=!userPreferences.developerPanel;saveUserPreferences();updateDeveloperPaneVisibility();if(renderer?.xr?.isPresenting)drawXRHandset(performance.now())}
 function updateDeveloperPaneVisibility(){const visible=userPreferences.developerPanel&&!renderer?.xr?.isPresenting;$('developerDebugPane').hidden=!visible;$('performancePane').hidden=!visible;const stack=document.querySelector('.developer-stack'),hud=$('hud');if(stack&&hud&&visible){const rect=hud.getBoundingClientRect();stack.style.top=Math.round(rect.bottom+10)+'px'}if(visible)renderDeveloperPane();globalThis.CleanroomDebug?.sync?.()}
-function installScaledCanvasText(ctx){if(!ctx||ctx.__scaledGuiText)return;const fillText=ctx.fillText.bind(ctx);ctx.fillText=(text,x,y,maxWidth)=>{const original=ctx.font,scaled=original.replace(/(\d+(?:\.\d+)?)px(?=\/|\s)/,(_,value)=>`${Number(value)*GUI_TEXT_SCALE[Math.max(0,GUI_TEXT_SIZES.indexOf(userPreferences.guiTextSize))]}px`);ctx.font=scaled;fillText(text,x,y,maxWidth);ctx.font=original};ctx.__scaledGuiText=true}
+function installScaledCanvasText(ctx){if(!ctx||ctx.__scaledGuiText)return;const fillText=ctx.fillText.bind(ctx);ctx.fillText=(text,x,y,maxWidth)=>{const original=ctx.font,scaled=original.replace(/(\d+(?:\.\d+)?)px(?=\/|\s)/,(_,value)=>`${Number(value)*guiTextScale()}px`);ctx.font=scaled;fillText(text,x,y,maxWidth);ctx.font=original};ctx.__scaledGuiText=true}
 const mat=(color,metal=.05,rough=.55,transparent=false,opacity=1,emissive=0)=>new THREE.MeshStandardMaterial({color,metalness:metal,roughness:rough,transparent,opacity,emissive,emissiveIntensity:emissive?1:0});        
 function mesh(geo,material,parent=scene,x=0,y=0,z=0){const m=new THREE.Mesh(geo,material);m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m}        
 function box(w,h,d,material,parent,x=0,y=0,z=0){return mesh(new THREE.BoxGeometry(w,h,d),material,parent,x,y,z)}        
@@ -72,7 +75,7 @@ function labelMesh(text,color='#9eeeff',w=2.7,h=.48,font=32){
   return label  
 }        
 function addCollider(x,z,w,d){colliders.push({x,z,w,d})}        
-let _waferDieTexture=null,guideBeacon=null,guideFloorRing=null;
+let _waferDieTexture=null,_photomaskChromeTexture=null,_photomaskExposureTexture=null,_photomaskPatternName='',guideBeacon=null,guideFloorRing=null;
 function waferPatternTexture(){
   if(_waferDieTexture)return _waferDieTexture;
   const c=document.createElement('canvas');c.width=256;c.height=256;const g=c.getContext('2d');
@@ -86,6 +89,65 @@ function waferPatternTexture(){
   for(let x=20;x<240;x+=24)for(let y=20;y<240;y+=24)g.fillRect(x,y,16,16);
   _waferDieTexture=new THREE.CanvasTexture(c);_waferDieTexture.colorSpace=THREE.SRGBColorSpace;
   return _waferDieTexture;
+}
+function drawPhotomaskFeatures(ctx,size,pattern){
+  const inset=size*.1,cell=(size-inset*2)/8;
+  ctx.fillStyle='#fff';
+  ctx.strokeStyle='#fff';
+  ctx.lineWidth=Math.max(2,size*.008);
+  for(let row=0;row<8;row++)for(let col=0;col<8;col++){
+    const x=inset+col*cell,y=inset+row*cell,cx=x+cell/2,cy=y+cell/2;
+    if(pattern==='Sensor rings'){
+      for(const radius of [cell*.16,cell*.31]){
+        ctx.beginPath();ctx.arc(cx,cy,radius,0,Math.PI*2);ctx.stroke()
+      }
+      ctx.beginPath();ctx.moveTo(cx-cell*.4,cy);ctx.lineTo(cx+cell*.4,cy);ctx.stroke();
+    }else if(pattern==='Memory array'){
+      for(let slot=0;slot<4;slot++){
+        const sx=x+cell*(.19+slot*.17);
+        ctx.fillRect(sx,y+cell*.22,cell*.075,cell*.56);
+      }
+      ctx.fillRect(x+cell*.14,y+cell*.12,cell*.72,cell*.055);
+      ctx.fillRect(x+cell*.14,y+cell*.825,cell*.72,cell*.055);
+    }else{
+      ctx.fillRect(cx-cell*.075,y+cell*.12,cell*.15,cell*.76);
+      ctx.fillRect(x+cell*.16,cy-cell*.045,cell*.68,cell*.09);
+      ctx.fillRect(x+cell*.3,y+cell*.25,cell*.1,cell*.16);
+      ctx.fillRect(x+cell*.6,y+cell*.59,cell*.1,cell*.16);
+    }
+  }
+}
+function photomaskTextures(pattern=state.pattern||'Logic grid'){
+  if(!_photomaskChromeTexture){
+    const size=512,chromeCanvas=document.createElement('canvas'),exposureCanvas=document.createElement('canvas');
+    chromeCanvas.width=chromeCanvas.height=exposureCanvas.width=exposureCanvas.height=size;
+    _photomaskChromeTexture=new THREE.CanvasTexture(chromeCanvas);
+    _photomaskExposureTexture=new THREE.CanvasTexture(exposureCanvas);
+    _photomaskChromeTexture.colorSpace=THREE.SRGBColorSpace;
+    _photomaskExposureTexture.colorSpace=THREE.SRGBColorSpace;
+    _photomaskChromeTexture.minFilter=_photomaskExposureTexture.minFilter=THREE.LinearFilter;
+  }
+  if(_photomaskPatternName!==pattern){
+    const size=512,chromeCtx=_photomaskChromeTexture.image.getContext('2d'),exposureCtx=_photomaskExposureTexture.image.getContext('2d'),inset=size*.1;
+    chromeCtx.clearRect(0,0,size,size);
+    chromeCtx.fillStyle='#15232c';
+    chromeCtx.fillRect(inset,inset,size-inset*2,size-inset*2);
+    chromeCtx.globalCompositeOperation='destination-out';
+    drawPhotomaskFeatures(chromeCtx,size,pattern);
+    chromeCtx.globalCompositeOperation='source-over';
+    chromeCtx.strokeStyle='#0a141b';
+    chromeCtx.lineWidth=5;
+    chromeCtx.strokeRect(inset,inset,size-inset*2,size-inset*2);
+    for(const [x,y] of [[inset*.55,inset*.55],[size-inset*.55,inset*.55],[inset*.55,size-inset*.55],[size-inset*.55,size-inset*.55]]){
+      chromeCtx.beginPath();chromeCtx.moveTo(x-9,y);chromeCtx.lineTo(x+9,y);chromeCtx.moveTo(x,y-9);chromeCtx.lineTo(x,y+9);chromeCtx.stroke();
+    }
+    exposureCtx.clearRect(0,0,size,size);
+    drawPhotomaskFeatures(exposureCtx,size,pattern);
+    _photomaskChromeTexture.needsUpdate=true;
+    _photomaskExposureTexture.needsUpdate=true;
+    _photomaskPatternName=pattern;
+  }
+  return{chrome:_photomaskChromeTexture,exposure:_photomaskExposureTexture};
 }
 function createFlatWaferGeometry(radius,height,seg=48,flatClamp=.91){
   const geo=new THREE.CylinderGeometry(radius,radius,height,seg,1);
@@ -110,12 +172,13 @@ function createFlatCircleGeometry(radius,seg=48,flatClamp=.91){
 }
 function createWafer(scale=1){
   const g=new THREE.Group(),r=.34*scale;
+  const exposurePattern=photomaskTextures().exposure;
   g.userData.waferScale=scale;
   const base=mesh(createFlatWaferGeometry(r,.024*scale),mat(0xc2ced4,.9,.1),g);
   const layers=[
     ['oxide',r*.976,.008*scale,new THREE.MeshPhysicalMaterial({color:0x5076a0,metalness:.38,roughness:.2,transparent:true,opacity:0,iridescence:.85,iridescenceIOR:1.46,iridescenceThicknessRange:[80,420]}),.014*scale],
     ['resist',r*.97,.009*scale,new THREE.MeshStandardMaterial({color:0xe83b7c,metalness:.08,roughness:.18,transparent:true,opacity:0}),.021*scale],
-    ['exposure',r*.965,.006*scale,new THREE.MeshBasicMaterial({color:0x53e7ff,transparent:true,opacity:0,depthWrite:false,toneMapped:false}),.026*scale],
+    ['exposure',r*.965,.006*scale,new THREE.MeshBasicMaterial({color:0x8e9fff,map:exposurePattern,transparent:true,opacity:0,depthWrite:false,toneMapped:false}),.026*scale],
     ['pattern',r*.96,0,new THREE.MeshStandardMaterial({color:0x5ef2dd,map:waferPatternTexture(),metalness:.45,roughness:.18,transparent:true,opacity:0}),.03*scale],
     ['implant',r*.962,.007*scale,new THREE.MeshStandardMaterial({color:0xb16cff,metalness:.42,roughness:.2,transparent:true,opacity:0,emissive:0x3f1070,emissiveIntensity:.25}),.033*scale],
     ['metal',r*.968,.01*scale,new THREE.MeshPhysicalMaterial({color:0xd2e6f7,transparent:true,opacity:0,metalness:.88,roughness:.12,iridescence:.6,iridescenceIOR:1.8,iridescenceThicknessRange:[120,700]}),.037*scale]
@@ -129,6 +192,7 @@ function createWafer(scale=1){
 }
 function refreshWaferVisual(group,liveIndex=-1,liveRatio=0,liveValues=null){
   if(!group)return;
+  const exposurePattern=photomaskTextures(state.pattern).exposure;
   const scale=group.userData.waferScale||.72;
   const rec=i=>liveIndex===i?{ratio:liveRatio,values:liveValues||status[i]?.values}:state.records[i];
   const raw=i=>Math.max(0,rec(i)?.ratio||0);
@@ -176,7 +240,8 @@ function refreshWaferVisual(group,liveIndex=-1,liveRatio=0,liveValues=null){
   if(layerMap.exposure){
     const o=layerMap.exposure;
     o.position.set(0,0,stackZ+.002*scale);
-    o.material.opacity=clamp(exp*.38*(1-clamp(dev,0,1)),0,.48);
+    o.material.map=exposurePattern;
+    o.material.opacity=clamp(exp*.48*(1-clamp(dev,0,1)),0,.58);
   }
   if(layerMap.pattern){
     const o=layerMap.pattern;
@@ -427,8 +492,43 @@ function createXRHandset(){
 xrHandsetCanvas=document.createElement('canvas');xrHandsetCanvas.width=768;xrHandsetCanvas.height=512;xrHandsetCtx=xrHandsetCanvas.getContext('2d');installScaledCanvasText(xrHandsetCtx);xrHandsetTexture=new THREE.CanvasTexture(xrHandsetCanvas);xrHandsetTexture.colorSpace=THREE.SRGBColorSpace;const g=new THREE.Group(),body=box(.31,.205,.018,mat(0x06131d,.25,.3),g,0,0,0),screen=mesh(new THREE.PlaneGeometry(.286,.181),new THREE.MeshBasicMaterial({map:xrHandsetTexture,toneMapped:false}),g,0,0,.012);const rim=box(.325,.219,.012,mat(C.cyan,.25,.3,true,.55,C.cyan),g,0,0,-.006);rim.scale.set(1,1,.45);screen.renderOrder=3;g.position.set(.115,.115,-.13);g.rotation.set(-.72,.18,.1);xrGrip0.add(g);xrHandset=g;return g}        
 function createXRSpatialAids(){        
 xrTargetRing=mesh(new THREE.RingGeometry(.035,.052,32),new THREE.MeshBasicMaterial({color:C.cyan,side:THREE.DoubleSide,transparent:true,opacity:.9,depthTest:false}),scene);xrTargetRing.visible=false;xrTargetRing.renderOrder=20;xrHitBlobs=[0,1].map(()=>{const blob=mesh(new THREE.SphereGeometry(.055,16,12),new THREE.MeshBasicMaterial({color:C.green,depthTest:false,toneMapped:false}),scene);blob.visible=false;blob.renderOrder=1001;return blob});const beacon=new THREE.Group();const halo=mesh(new THREE.TorusGeometry(.23,.018,10,30),new THREE.MeshBasicMaterial({color:C.green,transparent:true,opacity:.75,toneMapped:false}),beacon);halo.rotation.x=Math.PI/2;const arrow=mesh(new THREE.ConeGeometry(.09,.24,12),new THREE.MeshBasicMaterial({color:C.green,toneMapped:false}),beacon,0,-.22,0);arrow.rotation.x=Math.PI;scene.add(beacon);xrObjectiveBeacon=beacon;beacon.visible=false}        
+function childStageName(index){return({1:'blue furnace',2:'coating spinner',3:'warm oven'})[index]||'cleanroom machine'}
+function doneChildStages(){return CHILD_STAGES.filter(index=>state.records[index]).length}
+function childProgressStep(){if(state.completed||state.awaitingDelivery)return 4;if(!state.runStart)return 1;const stageIndex=CHILD_STAGES.indexOf(state.current);return stageIndex>=0?stageIndex+2:1}
+function childObjectiveForState(){
+  if(state.completed)return{title:'You made a wafer!',detail:'Your finished wafer is ready. Ask an adult if you need help leaving the headset.'};
+  if(state.awaitingDelivery)return{title:'Finish your wafer',detail:'Carry it to the green delivery pad at the end of the room.'};
+  if(!state.runStart)return{title:'Pick up the wafer',detail:'When the robot presents it, hold either trigger to pick it up.'};
+  const st=status[state.current],stage=childStageName(state.current);
+  if(st?.state==='ready'&&!state.carrying){
+    if(state.current===1&&!state.records[1])return{title:'Pick up your wafer',detail:'Take it from the stock robot, then follow the green marker to the blue furnace.'};
+    return{title:'Pick up your wafer',detail:`Find it at the last machine, then follow the green marker to the ${stage}.`};
+  }
+  if(st?.state==='ready')return{title:`Put it in the ${stage}`,detail:'Open the door, place your wafer inside, then close the door.'};
+  if(st?.state==='loadedDoorOpen')return{title:'Close the machine door',detail:'When the door is shut, press the big green START button.'};
+  if(st?.state==='loaded')return{title:'Press the green START button',detail:'The machine is set up for you and will stop by itself.'};
+  if(st?.state==='running')return{title:'The machine is working',detail:'Wait a little. It will stop automatically when it is ready.'};
+  if(st?.state==='done')return{title:'Pick up your wafer',detail:'Open the door and take the wafer out with either trigger.'};
+  if(st?.state==='unloadedDoorOpen')return{title:'Close the machine door',detail:'Then follow the green marker to the next machine.'};
+  return{title:'Follow the green marker',detail:'Take your wafer to the next glowing machine.'};
+}
 function drawXRHandset(now){        
-if(!xrHandsetCtx||now-xrHandsetUpdated<120)return false;xrHandsetUpdated=now;const g=xrHandsetCtx,w=xrHandsetCanvas.width,h=xrHandsetCanvas.height,s=stations[state.current],st=status[state.current],done=state.records.filter(Boolean).length,dev=!!userPreferences.developerPanel,barW=dev?330:700;g.fillStyle='#04101a';g.fillRect(0,0,w,h);g.strokeStyle='#53e7ff';g.lineWidth=10;g.strokeRect(6,6,w-12,h-12);g.fillStyle='#53e7ff';g.font='900 38px system-ui';g.fillText('SILICON RUN // WRIST',34,56);g.fillStyle='#7594a6';g.font='700 22px monospace';g.fillText('LOT',34,104);g.fillText('STAGE',34,145);g.fillText('WAFER',34,186);g.fillText('QUALITY',34,227);g.fillStyle='#eefcff';g.fillText(state.lotId||'—',170,104);g.fillText(state.completed?'COMPLETE':(s?.short||'Wafer stock').toUpperCase(),170,145);g.fillText(state.carrying?'IN LEFT HAND':state.cycle?'IN PROCESS':'AT STATION / STOCK',170,186);g.fillText(state.runStart?quality().toFixed(1)+'%':'AWAITING RUN',170,227);g.fillStyle='#132936';g.fillRect(34,258,barW,22);g.fillStyle='#67f6a3';g.fillRect(34,258,barW*(done/stations.length),22);g.fillStyle='#ffcf56';g.font='900 23px monospace';g.fillText(state.completed?'LOT COMPLETE':!state.runStart?'DISPENSE BLANK WAFER':s?.name.toUpperCase()||'PROCEED',34,328);g.fillStyle='#a9c0cb';g.font='19px monospace';const target=st&&s?`${s.metric.label}: ${s.metric.target} ± ${s.metric.tol} ${s.metric.unit}`:'Follow active route';g.fillText(target.slice(0,dev?32:66),34,366);if(s){g.font='16px monospace';s.controls.forEach((c,i)=>{g.fillStyle='#a9c0cb';g.fillText((c.kind==='choice'?`${c.label}: ${c.target}`:`${c.label}: ${c.target} ± ${c.tol} ${c.unit}`).slice(0,dev?34:76),34,398+i*28)})}if(st&&s&&st.state==='running'){g.fillStyle='#67f6a3';g.font='900 25px monospace';g.fillText(`LIVE: ${formatMetric(st.metric,s.metric)} ${s.metric.unit}`,dev?34:420,dev?476:454)}if(!dev){g.fillStyle='#7894a3';g.font='15px monospace';g.fillText('Process target and all recipe requirements shown above',34,488)}xrHandsetTexture.needsUpdate=true;return true}
+if(!xrHandsetCtx||now-xrHandsetUpdated<120)return false;xrHandsetUpdated=now;const g=xrHandsetCtx,w=xrHandsetCanvas.width,h=xrHandsetCanvas.height,s=stations[state.current],st=status[state.current],done=state.records.filter(Boolean).length,dev=!!userPreferences.developerPanel,barW=dev?330:700;g.fillStyle='#04101a';g.fillRect(0,0,w,h);g.strokeStyle='#53e7ff';g.lineWidth=10;g.strokeRect(6,6,w-12,h-12);
+if(childModeEnabled){
+  const objective=childObjectiveForState(),completed=CHILD_STAGES.filter(index=>state.records[index]).length;
+  g.fillStyle='#67f6a3';g.font='900 32px system-ui';g.fillText('YOUR NEXT STEP',34,58);
+  g.fillStyle='#eefcff';g.font='900 42px system-ui';g.fillText(objective.title,34,132,900);
+  g.fillStyle='#bdd0d8';g.font='700 25px system-ui';
+  const words=objective.detail.split(' ');let line='',lineY=188;
+  for(const word of words){const next=line?`${line} ${word}`:word;if(g.measureText(next).width>900){g.fillText(line,34,lineY);line=word;lineY+=36}else line=next}
+  if(line)g.fillText(line,34,lineY);
+  g.fillStyle='#7594a6';g.font='700 19px monospace';g.fillText('YOUR THREE MACHINES',34,316);
+  CHILD_STAGES.forEach((index,position)=>{const x=34+position*230,complete=state.records[index],current=index===state.current&&!state.awaitingDelivery;g.fillStyle=complete?'#67f6a3':current?'#ffcf56':'#527181';g.beginPath();g.arc(x+14,365,12,0,Math.PI*2);g.fill();g.fillStyle=complete||current?'#eefcff':'#8ba4b0';g.font='700 19px system-ui';g.fillText(['Blue furnace','Coating spinner','Warm oven'][position],x+36,372)});
+  g.fillStyle='#132936';g.fillRect(34,420,barW,20);g.fillStyle='#67f6a3';g.fillRect(34,420,barW*(state.awaitingDelivery?1:completed/CHILD_STAGES.length),20);
+  g.fillStyle='#7894a3';g.font='700 16px system-ui';g.fillText('Take your time. Dropping the wafer is okay.',34,474);
+  xrHandsetTexture.needsUpdate=true;return true;
+}
+g.fillStyle='#53e7ff';g.font='900 38px system-ui';g.fillText('SILICON RUN // WRIST',34,56);g.fillStyle='#7594a6';g.font='700 22px monospace';g.fillText('LOT',34,104);g.fillText('STAGE',34,145);g.fillText('WAFER',34,186);g.fillText('QUALITY',34,227);g.fillStyle='#eefcff';g.fillText(state.lotId||'—',170,104);g.fillText(state.completed?'COMPLETE':(s?.short||'Wafer stock').toUpperCase(),170,145);g.fillText(state.carrying?'IN LEFT HAND':state.cycle?'IN PROCESS':'AT STATION / STOCK',170,186);g.fillText(state.runStart?quality().toFixed(1)+'%':'AWAITING RUN',170,227);g.fillStyle='#132936';g.fillRect(34,258,barW,22);g.fillStyle='#67f6a3';g.fillRect(34,258,barW*(done/stations.length),22);g.fillStyle='#ffcf56';g.font='900 23px monospace';g.fillText(state.completed?'LOT COMPLETE':!state.runStart?'DISPENSE BLANK WAFER':s?.name.toUpperCase()||'PROCEED',34,328);g.fillStyle='#a9c0cb';g.font='19px monospace';const target=st&&s?`${s.metric.label}: ${s.metric.target} ± ${s.metric.tol} ${s.metric.unit}`:'Follow active route';g.fillText(target.slice(0,dev?32:66),34,366);if(s){g.font='16px monospace';s.controls.forEach((c,i)=>{g.fillStyle='#a9c0cb';g.fillText((c.kind==='choice'?`${c.label}: ${c.target}`:`${c.label}: ${c.target} ± ${c.tol} ${c.unit}`).slice(0,dev?34:76),34,398+i*28)})}if(st&&s&&st.state==='running'){g.fillStyle='#67f6a3';g.font='900 25px monospace';g.fillText(`LIVE: ${formatMetric(st.metric,s.metric)} ${s.metric.unit}`,dev?34:420,dev?476:454)}if(!dev){g.fillStyle='#7894a3';g.font='15px monospace';g.fillText('Process target and all recipe requirements shown above',34,488)}xrHandsetTexture.needsUpdate=true;return true}
 function pulseXR(strength=.35,duration=35){const src=xrRightSource||xrLeftSource,act=src?.gamepad?.hapticActuators?.[0];if(act?.pulse)act.pulse(strength,duration).catch(()=>{})}        
 function setupXR(){        
 const makeRay=()=>{const g=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(0,0,-1)]),l=new THREE.Line(g,new THREE.LineBasicMaterial({color:C.cyan,transparent:true,opacity:.62}));l.name='XR interaction ray';l.scale.z=XR_POINTER_REACH;return l};        
@@ -458,7 +558,7 @@ if(!xrController1)return;const hit=xrInteractiveHit(xrController1,3.4),found=hit
 function updateXRSpatial(now){        
 const redrawn=drawXRHandset(now);if(redrawn&&renderer.xr.isPresenting&&userPreferences.developerPanel){drawXRDeveloperPane(xrHandsetCtx);xrHandsetTexture.needsUpdate=true}if(xrHandset)xrHandset.visible=renderer.xr.isPresenting&&(phys.hudVisible||userPreferences.developerPanel)&&!state.paused;if(xrObjectiveBeacon){const target=!state.runStart?stockMachine:machines[state.current+1];xrObjectiveBeacon.visible=renderer.xr.isPresenting&&phys.beaconVisible&&!state.completed&&!!target;if(target){target.group.getWorldPosition(xrObjectiveBeacon.position);xrObjectiveBeacon.position.y=3.45;xrObjectiveBeacon.rotation.y=now*.0015;const q=.85+.12*Math.sin(now*.004);xrObjectiveBeacon.scale.setScalar(q)}}if(renderer.xr.isPresenting)updateXRInteractionBeams()}        
 function updateXRVertical(dt){const crouchTarget=phys.crouchHeld?-.62:0;phys.jumpVelocity-=5.8*dt;phys.jumpOffset+=phys.jumpVelocity*dt;if(phys.jumpOffset<0){phys.jumpOffset=0;phys.jumpVelocity=0}const currentBase=player.position.y-phys.jumpOffset;const desired=phys.baseRigY+crouchTarget;player.position.y=lerp(currentBase,desired,1-Math.exp(-dt*12))+phys.jumpOffset}        
-function requestJump(){if(phys.jumpOffset<=.002&&!phys.crouchHeld){phys.jumpVelocity=2.6;pulseXR(.45,45)}}        
+function requestJump(){if(childModeEnabled)return;if(phys.jumpOffset<=.002&&!phys.crouchHeld){phys.jumpVelocity=2.6;pulseXR(.45,45)}}
 function updateXRMovement(dt,now){        
 const session=renderer.xr.getSession();if(!session)return;updateXRVertical(dt);const sources=[...session.inputSources];let left=null,right=null;for(const src of sources){if(src.handedness==='left')left=src;if(src.handedness==='right')right=src}xrLeftSource=left||xrLeftSource;xrRightSource=right||xrRightSource;const lg=left?.gamepad,rg=right?.gamepad;        
 if(lg&&lg.axes.length>=4){let sx=lg.axes[2]||0,sy=lg.axes[3]||0;if(Math.abs(sx)<.15)sx=0;if(Math.abs(sy)<.15)sy=0;camera.getWorldDirection(xrHeadDirection);xrHeadDirection.y=0;if(xrHeadDirection.lengthSq()<.001)xrHeadDirection.set(0,0,-1);xrHeadDirection.normalize();const side=new THREE.Vector3().crossVectors(xrHeadDirection,new THREE.Vector3(0,1,0)).normalize();let nx=clamp(player.position.x+(side.x*sx+xrHeadDirection.x*-sy)*2.45*dt,-8.25,8.25),nz=clamp(player.position.z+(side.z*sx+xrHeadDirection.z*-sy)*2.45*dt,-40.5,11.2);for(const c of colliders){if(Math.abs(nx-c.x)<c.w/2+.34&&Math.abs(nz-c.z)<c.d/2+.34){nx=player.position.x;nz=player.position.z;break}}player.position.x=nx;player.position.z=nz}        
@@ -540,25 +640,31 @@ function drawXRMainMenuOverlay(){
   g.textAlign='center';g.fillStyle='#53e7ff';g.font='900 58px system-ui';
   g.fillText('SILICON RUN',512,120);
   g.fillStyle='#a9c0cb';g.font='22px monospace';
-  g.fillText('SELECT HOW TO ENTER THE CLEANROOM',512,170);
-  g.fillStyle='rgba(12,34,46,.96)';g.strokeStyle='#67f6a3';g.lineWidth=4;
-  g.fillRect(112,250,800,115);g.strokeRect(112,250,800,115);
-  g.fillStyle='#67f6a3';g.font='900 36px system-ui';g.fillText('START TUTORIAL',512,305);
-  g.fillStyle='#d9e8ed';g.font='20px monospace';g.fillText('A BUTTON / RIGHT TRIGGER',512,340);
-  g.fillStyle='rgba(12,34,46,.96)';g.strokeStyle='#53e7ff';
-  g.fillRect(112,390,800,115);g.strokeRect(112,390,800,115);
-  g.fillStyle='#53e7ff';g.font='900 36px system-ui';g.fillText('START STANDARD RUN',512,445);
-  g.fillStyle='#d9e8ed';g.font='20px monospace';g.fillText('B BUTTON',512,480);
-  g.fillStyle='#8ca7b8';g.font='17px monospace';
-  g.fillText('The tutorial displays every instruction in VR. No keyboard is required.',512,570);
+  g.fillText(childModeEnabled?'CHILD-FRIENDLY RUN':'SELECT HOW TO ENTER THE CLEANROOM',512,170);
+  if(childModeEnabled){
+    g.fillStyle='rgba(12,34,46,.96)';g.strokeStyle='#67f6a3';g.lineWidth=4;g.fillRect(112,250,800,145);g.strokeRect(112,250,800,145);
+    g.fillStyle='#67f6a3';g.font='900 36px system-ui';g.fillText('START CHILD-FRIENDLY RUN',512,310);
+    g.fillStyle='#d9e8ed';g.font='20px monospace';g.fillText('A OR B BUTTON / RIGHT TRIGGER',512,352);
+    g.fillStyle='#ffcf56';g.font='700 18px system-ui';g.fillText('Ask an adult to clear the play area and check the headset boundary.',512,486);
+  }else{
+    g.fillStyle='rgba(12,34,46,.96)';g.strokeStyle='#67f6a3';g.lineWidth=4;
+    g.fillRect(112,250,800,115);g.strokeRect(112,250,800,115);
+    g.fillStyle='#67f6a3';g.font='900 36px system-ui';g.fillText('START TUTORIAL',512,305);
+    g.fillStyle='#d9e8ed';g.font='20px monospace';g.fillText('A BUTTON / RIGHT TRIGGER',512,340);
+    g.fillStyle='rgba(12,34,46,.96)';g.strokeStyle='#53e7ff';
+    g.fillRect(112,390,800,115);g.strokeRect(112,390,800,115);
+    g.fillStyle='#53e7ff';g.font='900 36px system-ui';g.fillText('START STANDARD RUN',512,445);
+    g.fillStyle='#d9e8ed';g.font='20px monospace';g.fillText('B BUTTON',512,480);
+    g.fillStyle='#8ca7b8';g.font='17px monospace';g.fillText('The tutorial displays every instruction in VR. No keyboard is required.',512,570);
+  }
   xrOverlayTexture.needsUpdate=true;if(xrOverlay)xrOverlay.visible=true;
 }
 function startVRMainMenuChoice(tutorial){
   xrMainMenuActive=false;
   state.paused=false;
-  if(!($('username')?.value.trim())&&$('username'))$('username').value='VR Operator';
-  if(!($('operator')?.textContent.trim()))$('operator').textContent=$('username')?.value.trim()||'VR Operator';
-  userPreferences.username=$('username')?.value.trim()||'VR Operator';
+  if(!($('username')?.value.trim())&&$('username'))$('username').value=childModeEnabled?'Guest':'VR Operator';
+  if(!($('operator')?.textContent.trim()))$('operator').textContent=$('username')?.value.trim()||(childModeEnabled?'Guest':'VR Operator');
+  userPreferences.username=$('username')?.value.trim()||(childModeEnabled?'Guest':'VR Operator');
   saveUserPreferences();
   leaveXRTrainingEnvironment();
   hideXROverlay();
@@ -575,6 +681,11 @@ const controlsTraining={
     {id:'wheel',title:'Adjust Dials & Reach Depth (Mouse Wheel)',desc:'Scroll the Mouse Wheel 3 ticks to rotate dials/sliders or adjust held wafer depth.',loc:'Mouse: Scroll wheel between Left & Right buttons',target:3,keys:['Wheel']},
     {id:'help',title:'Control Help & Pause (F1 / Esc)',desc:'Press F1 or Esc once to confirm you know how to open Controls Help or Pause.',loc:'Keyboard: F1 or Escape (top-left row)',target:1,keys:['F1','Esc']}
   ],
+  childDesktopSteps:[
+    {id:'move',title:'Move Around',desc:'Press one movement key to walk around the cleanroom.',loc:'Keyboard: W, A, S or D',target:1,keys:['W','A','S','D']},
+    {id:'look',title:'Look Around',desc:'Move the mouse to look at the machines and glowing markers.',loc:'Mouse: move the cursor',target:1,keys:['MouseMove']},
+    {id:'operate',title:'Pick Up or Use a Button',desc:'Press E or click once to use a machine button. Hold the trigger to pick up a wafer.',loc:'Keyboard: E or mouse click',target:1,keys:['E','LeftClick']}
+  ],
   vrSteps:[
     {id:'r_trigger',vrHand:'right',vrInput:'trigger',title:'Right Trigger (Index Finger)',desc:'Pull the Right Trigger 3 times. Used to grab/release wafers, pull sliders, and select controls.',loc:'Right Touch Plus: Under front index finger',target:3},
     {id:'l_trigger',vrHand:'left',vrInput:'trigger',title:'Left Trigger (Index Finger)',desc:'Pull the Left Trigger 3 times. Used to grab/release wafers or adjust controls with your left hand.',loc:'Left Touch Plus: Under front index finger',target:3},
@@ -587,9 +698,14 @@ const controlsTraining={
     {id:'l_stick',vrHand:'left',vrInput:'stick',title:'Left Thumbstick + L3 Click',desc:'Push or click the Left Thumbstick 3 times. Walks around the room; L3 click toggles the wrist traveller HUD.',loc:'Left Touch Plus: Upper-inner thumbstick on faceplate',target:3},
     {id:'r_stick',vrHand:'right',vrInput:'stick',title:'Right Thumbstick + R3 Click',desc:'Push or click the Right Thumbstick 3 times. Snap-turns left/right, adjusts focused controls, R3 pauses.',loc:'Right Touch Plus: Upper-inner thumbstick on faceplate',target:3}
   ],
+  childVrSteps:[
+    {id:'r_trigger',vrHand:'right',vrInput:'trigger',title:'Use the Right Trigger',desc:'Pull the right trigger once. You will use it to pick up the wafer and press buttons.',loc:'Right controller: trigger under your index finger',target:1},
+    {id:'l_stick',vrHand:'left',vrInput:'stick',title:'Move with the Left Stick',desc:'Push the left thumbstick once to walk toward a glowing marker.',loc:'Left controller: thumbstick on the face',target:1},
+    {id:'r_grip',vrHand:'right',vrInput:'grip',title:'Open a Machine Door',desc:'Squeeze the right grip once. You will use it to open and close machine doors.',loc:'Right controller: grip under your middle finger',target:1}
+  ],
   counts:{}
 };
-function controlsTrainingSteps(){return controlsTraining.mode==='vr'?controlsTraining.vrSteps:controlsTraining.desktopSteps}
+function controlsTrainingSteps(){return controlsTraining.mode==='vr'?(childModeEnabled?controlsTraining.childVrSteps:controlsTraining.vrSteps):(childModeEnabled?controlsTraining.childDesktopSteps:controlsTraining.desktopSteps)}
 function controlsTrainingCurrent(){const steps=controlsTrainingSteps();return steps[clamp(controlsTraining.stepIndex,0,steps.length-1)]||null}
 function controlsTrainingEdge(key,active){const prev=!!controlsTraining.edgeLatches[key];controlsTraining.edgeLatches[key]=!!active;return!!active&&!prev}
 function advanceControlsTraining(stepId,amount=1){
@@ -607,6 +723,9 @@ function advanceControlsTraining(stepId,amount=1){
 }
 function startControlsTraining(mode=renderer?.xr?.isPresenting?'vr':'desktop'){
   controlsTraining.active=true;controlsTraining.mode=mode;controlsTraining.stepIndex=0;controlsTraining.completed=false;controlsTraining.counts={};controlsTraining.mouseMoveDistance=0;controlsTraining.edgeLatches={};
+  if($('trainingKicker'))$('trainingKicker').textContent=childModeEnabled?'GENTLE START // TIMER HELD':'PRE-RUN CONTROLS TRAINING // TIMER HELD';
+  if($('trainingTitle'))$('trainingTitle').textContent=childModeEnabled?'Try Three Simple Controls':'Verify Operator Controls';
+  if($('trainingDesc'))$('trainingDesc').textContent=childModeEnabled?'Try a few simple controls before your short guided wafer run. The timer stays stopped until you begin.':'Complete each control check below before launching the cleanroom timer. Or enter Quest VR to complete the interactive Touch Plus controller checks in 3D.';
   if(mode==='desktop'){
     state.paused=true;document.exitPointerLock?.();
     if($('controlsTrainingPanel'))$('controlsTrainingPanel').hidden=false;
@@ -625,12 +744,12 @@ function finishControlsTraining(){
   if(renderer?.xr?.isPresenting){leaveXRTrainingEnvironment();hideXROverlay();}
   else try{renderer.domElement.requestPointerLock?.()?.catch(()=>{})}catch{}
   newRun();
-  toast('Controls verified! Tutorial cleanroom run started. Dispense a blank wafer to begin the timer.');
+  toast(childModeEnabled?'Ready! Pick up the wafer and follow the green marker.':'Controls verified! Tutorial cleanroom run started. Dispense a blank wafer to begin the timer.');
   refreshTutorialCoach();
 }
 function renderDesktopControlsTraining(){
   if(!$('controlsTrainingPanel'))return;
-  const steps=controlsTraining.desktopSteps,cur=controlsTrainingCurrent();
+  const steps=controlsTrainingSteps(),cur=controlsTrainingCurrent();
   const count=cur?(controlsTraining.counts[cur.id]||0):0;
   $('trainingPromptTitle').textContent=controlsTraining.completed?'All Controls Verified!':cur.title;
   $('trainingPromptText').textContent=controlsTraining.completed?'Every input check passed. Click START CLEANROOM LEVEL to begin the guided cleanroom tutorial.':cur.desc;
@@ -673,7 +792,7 @@ function pollVRControlsTraining(){
   }else controlsTrainingEdge('skip_vr',false);
   drawXRPauseOverlay();
 }
-function showXROverlay(mode='pause'){if(mode==='pause'){drawXRPauseOverlay();if(xrOverlay)xrOverlay.visible=true;return}const g=xrOverlayCtx;g.fillStyle='rgba(3,12,20,.96)';g.fillRect(0,0,1024,640);g.strokeStyle='#67f6a3';g.lineWidth=14;g.strokeRect(10,10,1004,620);g.textAlign='center';g.fillStyle='#67f6a3';g.font='900 64px system-ui';g.fillText('LOT COMPLETE',512,110);g.fillStyle='#eefcff';g.font='32px monospace';g.fillText(`${state.lotId} // QUALITY ${quality().toFixed(1)}%`,512,190);g.fillText(`TIME ${formatTime(state.elapsed)}`,512,245);g.fillStyle='#a9c0cb';g.fillText('Right stick click: close report',512,520);xrOverlayTexture.needsUpdate=true;xrOverlay.visible=true}
+function showXROverlay(mode='pause'){if(mode==='pause'){drawXRPauseOverlay();if(xrOverlay)xrOverlay.visible=true;return}const g=xrOverlayCtx;g.fillStyle='rgba(3,12,20,.96)';g.fillRect(0,0,1024,640);g.strokeStyle='#67f6a3';g.lineWidth=14;g.strokeRect(10,10,1004,620);g.textAlign='center';g.fillStyle='#67f6a3';g.font='900 64px system-ui';g.fillText(childModeEnabled?'YOU MADE A WAFER!':'LOT COMPLETE',512,110);g.fillStyle='#eefcff';g.font='32px monospace';if(childModeEnabled){g.fillText('Your finished wafer is ready.',512,205);g.fillText('Great job!',512,265)}else{g.fillText(`${state.lotId} // QUALITY ${quality().toFixed(1)}%`,512,190);g.fillText(`TIME ${formatTime(state.elapsed)}`,512,245)}g.fillStyle='#a9c0cb';g.fillText('Right stick click: close report',512,520);xrOverlayTexture.needsUpdate=true;xrOverlay.visible=true}
 function xrButtonPressed(source,index){const button=source?.gamepad?.buttons?.[index];return!!(button?.pressed||(button?.value||0)>.28)}
 function drawXRDiagramLabel(ctx,x,y,width,title,action,active,highlighted=false){ctx.fillStyle=active?'rgba(13,66,41,.96)':highlighted?'rgba(14,54,72,.96)':'rgba(5,16,24,.94)';ctx.strokeStyle=active?'#67f6a3':highlighted?'#ffcf56':'#466170';ctx.lineWidth=active||highlighted?3:2;ctx.fillRect(x,y,width,46);ctx.strokeRect(x,y,width,46);ctx.textAlign='left';ctx.fillStyle=active?'#8cffb8':highlighted?'#ffe28a':'#e5f1f5';ctx.font='800 13px monospace';ctx.fillText(title,x+9,y+18);ctx.fillStyle=active?'#c5ffda':'#9db3bd';ctx.font='11px monospace';ctx.fillText(action,x+9,y+35)}
 function drawXRControllerGlyph(ctx,cx,cy,hand,source,highlightInput=null){
@@ -731,7 +850,7 @@ function drawXRPauseOverlay(){
   if(!xrOverlayCtx||!xrOverlayTexture)return;
   const g=xrOverlayCtx;g.fillStyle='rgba(3,12,20,.98)';g.fillRect(0,0,1024,640);g.strokeStyle='#53e7ff';g.lineWidth=8;g.strokeRect(8,8,1008,624);g.textAlign='center';g.textBaseline='alphabetic';
   if(controlsTraining.active){
-    const cur=controlsTrainingCurrent(),steps=controlsTraining.vrSteps,count=cur?(controlsTraining.counts[cur.id]||0):0;
+    const cur=controlsTrainingCurrent(),steps=controlsTrainingSteps(),count=cur?(controlsTraining.counts[cur.id]||0):0;
     g.fillStyle='#53e7ff';g.font='900 34px system-ui';g.fillText('VR TOUCH PLUS CONTROLS TRAINING',512,50);
     g.fillStyle='#ffcf56';g.font='800 18px monospace';g.fillText(`STEP ${controlsTraining.stepIndex+1}/${steps.length} · ${cur.title.toUpperCase()} (${count}/${cur.target})`,512,82);
     g.fillStyle='#e3f1f6';g.font='14px monospace';g.fillText(cur.desc.slice(0,86),512,108);
@@ -740,7 +859,7 @@ function drawXRPauseOverlay(){
     drawXRControllerGlyph(g,260,382,'left',xrLeftSource,cur.vrHand==='left'?cur.vrInput:null);
     drawXRControllerGlyph(g,764,382,'right',xrRightSource,cur.vrHand==='right'?cur.vrInput:null);
     g.fillStyle='#67f6a3';g.font='800 15px monospace';g.fillText(`LOCATION: ${cur.loc}`,512,576);
-    g.fillStyle='#8ca7b8';g.font='13px monospace';g.fillText('Timer stays at 00:00 until training finishes · Hold Y + B to skip',512,608);
+    g.fillStyle='#8ca7b8';g.font='13px monospace';g.fillText(childModeEnabled?'Timer stays stopped. Follow one step at a time.':'Timer stays at 00:00 until training finishes · Hold Y + B to skip',512,608);
     xrOverlayTexture.needsUpdate=true;return;
   }
   g.fillStyle='#53e7ff';g.font='900 44px system-ui';g.fillText(xrPausePage==='more'?'MORE SETTINGS':'PAUSED',512,62);
@@ -942,58 +1061,144 @@ const decimals=c.step<1?(String(c.step).split('.')[1]||'').length:0;
 const value=Number(v).toFixed(decimals);      
 return includeUnit&&c.unit?`${value} ${c.unit}`:value      
 }      
-function addControlScaleLabel(parent,text,anchorX,anchorY,z,w=.46,h=.105,font=17,centreX=0,centreY=0){  
-const label=labelMesh(String(text),'#c9e1e9',w,h,font),lw=label.userData.labelWidth||w,lh=label.userData.labelHeight||h;  
-const dx=anchorX-centreX,dy=anchorY-centreY;  
-const sx=Math.abs(dx)<1e-5?0:Math.sign(dx),sy=Math.abs(dy)<1e-5?0:Math.sign(dy);  
-// The inner corner, not the label centre, is attached to the graduation point.  
-label.position.set(anchorX+sx*lw*.5,anchorY+sy*lh*.5,z);  
-label.renderOrder=8;label.userData.anchor={x:anchorX,y:anchorY,cornerX:-sx,cornerY:-sy};  
-parent.add(label);  
-return label  
-}      
-function makeControl(parent,c,index,machineIndex){      
-const col=index%2?0x78ffbd:C.controlBlue,x=index%2?.55:-.55,y=1.36-Math.floor(index/2)*.64,z=1.04,data={interactive:true,type:'control',machineIndex,controlKey:c.key,label:c.label,baseColor:col};      
-const values=c.kind==='choice'?[c.options[0],c.options[Math.floor(c.options.length/2)],c.options[c.options.length-1]]:[c.min,(c.min+c.max)/2,c.max];      
-if(c.style==='slider'){      
-const frameColor=index%2?0x31473f:0x263f52;      
-const frame=box(.39,.56,.055,mat(frameColor,.55,.28),parent,x,y,z-.025);      
-const slot=box(.075,.43,.045,mat(0x071119,.25,.32),parent,x,y,z+.012);      
-const knob=box(.29,.095,.09,mat(col,.35,.22,false,1,col),parent,x,y,z+.075);      
-knob.material.emissiveIntensity=.3;      
-const side=index%2?1:-1,labelX=x+side*.34,tickX=x+side*.14;      
-[-.215,0,.215].forEach((dy,k)=>{      
-const tick=box(.09,.012,.025,mat(0xb9d3dd,.55,.2),parent,tickX,y+dy,z+.065);      
-const includeUnit=k===2&&c.kind!=='choice';      
-addControlScaleLabel(parent,controlScaleValue(c,values[k],includeUnit),tickX+side*.075,y+dy,z+.078,c.kind==='choice'?.58:.42,.105,c.kind==='choice'?14:17,x,y)      
-});      
-const hit=box(.52,.64,.035,mat(0x000000,0,1,true,.001),parent,x,y,z+.135);      
-hit.material.depthWrite=false;      
-hit.material.colorWrite=false;      
-hit.userData={...data,sliderTarget:true,visualButton:false};      
-interactives.push(hit);      
-return{mesh:knob,track:true,frame,slot,hit}      
-}      
-const rotor=new THREE.Group();      
-rotor.position.set(x,y,z);      
-parent.add(rotor);      
-const dial=cyl(.15,.1,mat(col,.45,.18,false,1,col),rotor,0,0,0,28);      
-dial.rotation.x=Math.PI/2;      
-dial.material.emissiveIntensity=.25;      
-const pointer=box(.025,.13,.035,mat(0xffffff,0,.18),rotor,0,.07,.061);      
-const angles=[-2.25,0,2.25],radius=.255;      
-angles.forEach((angle,k)=>{      
-const tx=x-Math.sin(angle)*radius,ty=y+Math.cos(angle)*radius;      
-const tick=box(.012,.055,.024,mat(0xb9d3dd,.55,.2),parent,x-Math.sin(angle)*.19,y+Math.cos(angle)*.19,z+.064);      
-tick.rotation.z=angle;      
-const includeUnit=k===2&&c.kind!=='choice';      
-addControlScaleLabel(parent,controlScaleValue(c,values[k],includeUnit),x-Math.sin(angle)*.225,y+Math.cos(angle)*.225,z+.078,c.kind==='choice'?.54:.39,.105,c.kind==='choice'?13:16,x,y)      
-});      
-dial.userData=data;      
-pointer.userData=data;      
-interactives.push(dial,pointer);      
-return{mesh:dial,rotor,track:false,pointer}      
-}        
+function wrapControlLabelText(ctx,text,maxWidth,fontSize){
+  ctx.font=`900 ${fontSize}px ui-monospace,monospace`;
+  const result=[];
+  let line='';
+  String(text).toUpperCase().split(/\s+/).forEach(word=>{
+    const next=line?`${line} ${word}`:word;
+    if(line&&ctx.measureText(next).width>maxWidth){result.push(line);line=word}else line=next;
+  });
+  if(line)result.push(line);
+  return result;
+}
+function controlLabelMesh(text,color,w,h,font=12,maxLines=2){
+  const canvas=document.createElement('canvas');
+  canvas.width=512;
+  canvas.height=Math.max(48,Math.round(canvas.width*h/w));
+  const ctx=canvas.getContext('2d'),maxWidth=canvas.width-16;
+  let fontSize=Math.max(12,Math.round(Math.min(w,h)*700*(font/12))),lines=[];
+  lines=wrapControlLabelText(ctx,text,maxWidth,fontSize);
+  while(fontSize>12&&(lines.length>maxLines||lines.some(line=>ctx.measureText(line).width>maxWidth)||lines.length*fontSize*1.08>canvas.height)){
+    fontSize-=2;
+    lines=wrapControlLabelText(ctx,text,maxWidth,fontSize);
+  }
+  const visibleLines=lines.slice(0,maxLines),lineHeight=fontSize*1.08;
+  ctx.font=`900 ${fontSize}px ui-monospace,monospace`;
+  ctx.fillStyle=color;
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  const startY=(canvas.height-visibleLines.length*lineHeight)/2;
+  visibleLines.forEach((line,index)=>ctx.fillText(line,canvas.width/2,startY+lineHeight*(index+.5),maxWidth));
+  const texture=new THREE.CanvasTexture(canvas);
+  texture.colorSpace=THREE.SRGBColorSpace;
+  texture.minFilter=THREE.LinearFilter;
+  texture.magFilter=THREE.LinearFilter;
+  const label=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false}));
+  label.userData.labelWidth=w;
+  label.userData.labelHeight=h;
+  label.userData.fitFontSize=fontSize;
+  label.userData.fitLines=visibleLines;
+  return label;
+}
+function controlScaleRowMesh(values,color,w,h,font=12,maxLines=1){
+  const canvas=document.createElement('canvas');
+  canvas.width=768;
+  canvas.height=Math.max(48,Math.round(canvas.width*h/w));
+  const ctx=canvas.getContext('2d'),columnWidth=canvas.width/values.length,maxWidth=columnWidth-12;
+  let fontSize=Math.max(12,Math.round(Math.min(w,h)*700*(font/12)));
+  let columns=values.map(value=>wrapControlLabelText(ctx,value,maxWidth,fontSize));
+  while(fontSize>12&&columns.some(lines=>lines.length>maxLines||lines.some(line=>ctx.measureText(line).width>maxWidth)||lines.length*fontSize*1.08>canvas.height)){
+    fontSize-=2;
+    columns=values.map(value=>wrapControlLabelText(ctx,value,maxWidth,fontSize));
+  }
+  const lineHeight=fontSize*1.08;
+  ctx.font=`900 ${fontSize}px ui-monospace,monospace`;
+  ctx.fillStyle=color;
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  const drawnLines=[];
+  columns.forEach((lines,column)=>{
+    const visibleLines=lines.slice(0,maxLines),startY=(canvas.height-visibleLines.length*lineHeight)/2;
+    visibleLines.forEach((line,index)=>{
+      ctx.fillText(line,(column+.5)*columnWidth,startY+lineHeight*(index+.5),maxWidth);
+      drawnLines.push(line);
+    });
+  });
+  const texture=new THREE.CanvasTexture(canvas);
+  texture.colorSpace=THREE.SRGBColorSpace;
+  texture.minFilter=THREE.LinearFilter;
+  texture.magFilter=THREE.LinearFilter;
+  const label=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false}));
+  label.userData.labelWidth=w;
+  label.userData.labelHeight=h;
+  label.userData.fitFontSize=fontSize;
+  label.userData.fitLines=drawnLines;
+  return label;
+}
+function addControlScaleLabel(parent,text,anchorX,anchorY,z,w=.46,h=.105,font=17,centreX=0,centreY=0){
+  const label=controlLabelMesh(String(text),'#c9e1e9',w,h,font,3),lw=label.userData.labelWidth||w,lh=label.userData.labelHeight||h;
+  const dx=anchorX-centreX,dy=anchorY-centreY;
+  const sx=Math.abs(dx)<1e-5?0:Math.sign(dx),sy=Math.abs(dy)<1e-5?0:Math.sign(dy);
+  label.position.set(anchorX+sx*lw*.5,anchorY+sy*lh*.5,z);
+  label.renderOrder=8;
+  label.userData.anchor={x:anchorX,y:anchorY,cornerX:-sx,cornerY:-sy};
+  parent.add(label);
+  return label;
+}
+function makeControlHousing(parent,c,x,y,z,color,width=.72,height=.56){
+  const backZ=z-.065;
+  box(width,height,.05,mat(0x243846,.58,.3),parent,x,y,backZ);
+  box(width-.025,height-.025,.008,mat(0x09141d,.42,.3),parent,x,y,backZ+.03);
+  box(width-.09,.012,.008,mat(color,.2,.24,false,1,color),parent,x,y+height*.5-.025,backZ+.039);
+  const title=c.unit?`${c.label} · ${c.unit}`:c.label,titleY=y+height*.32;
+  addControlScaleLabel(parent,title,x,titleY,z+.035,width-.06,.12,width<.6?10:12,x,titleY);
+  const values=c.kind==='choice'?[c.options[0],c.options[Math.floor(c.options.length/2)],c.options[c.options.length-1]]:[c.min,(c.min+c.max)/2,c.max];
+  const tickY=y-height*.22,labelY=y-height*.34,scaleWidth=(width-.06)/3;
+  box(width-.16,.008,.008,mat(0x607583,.5,.4),parent,x,tickY,z+.012);
+  values.forEach((_,index)=>{
+    const tickX=x+(index-1)*(width-scaleWidth)/2;
+    box(.009,.035,.008,mat(0xb9d3dd,.55,.2),parent,tickX,tickY,z+.018);
+  });
+  const scaleRow=controlScaleRowMesh(values.map(value=>controlScaleValue(c,value)),'#c9e1e9',width-.06,.12,width<.6?10:12,c.kind==='choice'?3:1);
+  scaleRow.position.set(x,labelY,z+.035);
+  scaleRow.renderOrder=8;
+  parent.add(scaleRow);
+}
+function makeControl(parent,c,index,machineIndex){
+  const col=index%2?0x78ffbd:C.controlBlue;
+  const x=index%2?.39:-.39,y=1.29-Math.floor(index/2)*.61,z=1.1,inputY=y-.02;
+  const data={interactive:true,type:'control',machineIndex,controlKey:c.key,label:c.label,baseColor:col};
+  makeControlHousing(parent,c,x,y,z,col);
+  if(c.style==='slider'){
+    const frameColor=index%2?0x31473f:0x263f52;
+    const frame=box(.32,.25,.055,mat(frameColor,.55,.28),parent,x,inputY,z+.025);
+    const slot=box(.065,.21,.045,mat(0x071119,.25,.32),parent,x,inputY,z+.062);
+    const knob=box(.25,.07,.07,mat(col,.35,.22,false,1,col),parent,x,inputY,z+.095);
+    knob.material.emissiveIntensity=.3;
+    const hit=box(.48,.31,.035,mat(0x000000,0,1,true,.001),parent,x,inputY,z+.15);
+    hit.material.depthWrite=false;
+    hit.material.colorWrite=false;
+    hit.userData={...data,sliderTarget:true,visualButton:false};
+    interactives.push(hit);
+    return{mesh:knob,track:true,frame,slot,hit,homeY:inputY,travel:.2};
+  }
+  const rotor=new THREE.Group();
+  rotor.position.set(x,inputY,z+.075);
+  parent.add(rotor);
+  const dial=cyl(.105,.075,mat(col,.45,.18,false,1,col),rotor,0,0,0,28);
+  dial.rotation.x=Math.PI/2;
+  dial.material.emissiveIntensity=.25;
+  const pointer=box(.018,.09,.024,mat(0xffffff,0,.18),rotor,0,.05,.046);
+  dial.userData=data;
+  pointer.userData=data;
+  const hit=cyl(.15,.085,new THREE.MeshBasicMaterial({transparent:true,opacity:.001,depthWrite:false}),rotor,0,0,.025,24);
+  hit.rotation.x=Math.PI/2;
+  hit.material.colorWrite=false;
+  hit.userData={...data,visualButton:false};
+  interactives.push(dial,pointer,hit);
+  return{mesh:dial,rotor,track:false,pointer,homeY:inputY};
+}
 function createDoor(g,color,machineIndex,style='framed'){      
   const pivot=new THREE.Group();      
   pivot.position.set(-.94,2.235,.995);      
@@ -1138,6 +1343,7 @@ function createPhotolithographyMachine(g,s,i){
   ];
   controlObjects.forEach(([objectId,spec,color])=>{
     const dial=objectNodes.get(objectId),definition=objectData.get(objectId),position=definition.transform.position;
+    makeControlHousing(panel,spec,position.x,position.y,position.z,color,.54,.50);
     dial.parent.remove(dial);
     const rotor=new THREE.Group();
     rotor.position.set(position.x,position.y,position.z);
@@ -1157,15 +1363,6 @@ function createPhotolithographyMachine(g,s,i){
     hit.userData={interactive:true,type:'control',machineIndex:i,controlKey:spec.key,label:spec.label,baseColor:color};
     interactives.push(hit);
     controls.push({mesh:dial,rotor,track:false,pointer});
-    const angles=[-2.25,0,2.25],values=[spec.min,(spec.min+spec.max)/2,spec.max];
-    angles.forEach((angle,index)=>{
-      const tx=position.x-Math.sin(angle)*.245,ty=position.y+Math.cos(angle)*.245;
-      const tick=box(.012,.05,.018,mat(0xb9d3dd,.55,.2),panel,position.x-Math.sin(angle)*.185,position.y+Math.cos(angle)*.185,2.425);
-      tick.rotation.z=angle;
-      const decimals=spec.step<1?(String(spec.step).split('.')[1]||'').length:0;
-      const text=Number(values[index]).toFixed(decimals);
-      addControlScaleLabel(panel,text,tx,ty,2.43,.34,.075,12,position.x,position.y);
-    });
   });
   const makeDisplay=(x,y,z,width,height,title)=>{
     const canvas=document.createElement('canvas');
@@ -1256,6 +1453,7 @@ function createOxidationFurnaceModel(g,s,i){
   const objectData=new Map(model.objects.map(object=>[object.id,object]));
   const groupData=new Map(model.groups.map(group=>[group.id,group]));
   const objectNodes=new Map(),groupNodes=new Map(),groupByObject=new Map(),objectTransforms=new Map();
+  const shadowSize=new THREE.Vector3();
   const makeGeometry=primitive=>{
     if(primitive==='box')return new THREE.BoxGeometry(1,1,1);
     if(primitive==='cylinder')return new THREE.CylinderGeometry(.5,.5,1,28);
@@ -1353,8 +1551,17 @@ function createOxidationFurnaceModel(g,s,i){
       transform.position.z-parentPosition.z
     );
     if(/^object_wafer_v2_/.test(definition.id))node.visible=false;
-    node.castShadow=node.material.opacity>=.98;
-    node.receiveShadow=true;
+    if(!geometry.boundingBox)geometry.computeBoundingBox();
+    const worldSize=geometry.boundingBox.getSize(shadowSize)
+      .multiply(node.scale)
+      .multiply(parent.scale)
+      .multiply(g.scale);
+    const shadowableStructure=/^object_(?:plinth|cabinet|deck|roof|rear|post_.+|guard_[0-3]|load_door_frame|console|gas_panel|power|cooler)$/.test(definition.id);
+    const interiorDetail=/glass|quartz|heater|wafer|locator|pipe|valve|controller|manifold|exhaust|trap|guide|motor|screw|seal|handle|screen|button|dial|lamp|blower|saddle|foot|tray|coupling/i.test(definition.name);
+    const keepShadows=shadowableStructure&&worldSize.length()>=.35&&node.material.opacity>=.98&&!interiorDetail;
+    node.castShadow=keepShadows;
+    node.receiveShadow=keepShadows;
+    if(keepShadows)node.userData.oxidationMajorShadowSurface=true;
     parent.add(node);
     objectNodes.set(definition.id,node);
   }
@@ -1393,7 +1600,9 @@ function createOxidationFurnaceModel(g,s,i){
       dial.position.set(3.45,5.25,2.46);
       controlGroup.add(dial);
     }
+    dial.position.x=[2.4,2.85,3.3][index]??dial.position.x;
     const dialPosition=dial.position.clone();
+    makeControlHousing(controlGroup,spec,dialPosition.x,dialPosition.y,dialPosition.z,index===1?C.controlBlue:0x78ffbd,.44,.50);
     dial.parent.remove(dial);
     const rotor=new THREE.Group();
     rotor.position.copy(dialPosition);
@@ -1414,11 +1623,6 @@ function createOxidationFurnaceModel(g,s,i){
     hit.userData={interactive:true,type:'control',machineIndex:i,controlKey:spec.key,label:spec.label,baseColor:index===1?C.controlBlue:0x78ffbd,visualButton:false};
     rotor.add(hit);
     interactives.push(hit);
-    const labelText=spec.key==='temp'?'TEMP C':spec.key==='flow'?'O2 FLOW':'RATE nm/s';
-    const label=labelMesh(labelText,'#d7eaf0',.46,.075,12);
-    label.position.set(dialPosition.x,dialPosition.y+.24,2.53);
-    label.renderOrder=8;
-    controlGroup.add(label);
     controls.push({mesh:dial,rotor,track:false,pointer});
   });
 
@@ -1518,30 +1722,44 @@ function createOxidationFurnaceModel(g,s,i){
   carriage.position.z=carriageClosedZ;
   const hinge=project.rig?.joints?.find(joint=>joint.childId==='group_safety_door');
   const doorMaxAngle=hinge?Math.abs(hinge.min)*Math.PI/180:Math.PI/2;
-  const slotDefinition=model.objects.find(object=>object.id==='object_wafer_v2_3');
-  if(!slotDefinition)throw new Error('Oxidation furnace model is missing its wafer locator.');
   const carriagePosition=groupData.get('group_loading_carriage').transform.position;
-  const slotTransform=objectTransforms.get(slotDefinition.id);
-  const homePosition={
-    x:slotTransform.position.x-carriagePosition.x,
-    y:slotTransform.position.y-carriagePosition.y,
-    z:slotTransform.position.z-carriagePosition.z
-  };
-  const waferPivot=new THREE.Group();
-  waferPivot.name='oxidation wafer placement';
-  waferPivot.position.set(homePosition.x,homePosition.y,homePosition.z);
-  carriage.add(waferPivot);
-  const wafer=createWafer(1.6);
-  wafer.visible=false;
-  waferPivot.add(wafer);
-  const waferHome=new THREE.Vector3(homePosition.x,homePosition.y,homePosition.z);
+  const slotDepthOffset=.045;
+  const waferSlots=slotDefinitions.map((definition,index)=>{
+    const position=slotPositions.get(definition.id),pivot=new THREE.Group();
+    pivot.name=`oxidation wafer slot ${index+1}`;
+    pivot.position.set(position.x-carriagePosition.x,position.y-carriagePosition.y,position.z-carriagePosition.z+slotDepthOffset);
+    carriage.add(pivot);
+    const slotWafer=createWafer(1.6);
+    slotWafer.visible=false;
+    pivot.add(slotWafer);
+    return{index,pivot,wafer:slotWafer,locator:objectNodes.get(definition.id.replace('object_wafer_v2_','object_locator_v2_'))}
+  });
+  const activeSlot=waferSlots[activeSlotIndex],wafer=activeSlot.wafer,waferPivot=activeSlot.pivot;
+  const waferHome=waferPivot.position.clone();
   const waferLoad=waferHome.clone().add(new THREE.Vector3(0,0,1.1));
   const heaters=model.objects.filter(object=>/^object_heater_/.test(object.id)).map(object=>objectNodes.get(object.id));
   const oxygenValve=objectNodes.get('object_valve_0');
   const gasParticles=createChamberParticles(g,0x87e8fa,160,'oxidationFlow',{x:-.65,y:4.35,z:-1.55},.032);
+  g.updateMatrixWorld(true);
+  const shadowBounds=new THREE.Box3(),detailSize=new THREE.Vector3();
+  g.traverse(object=>{
+    if(!object.isMesh||object.userData.oxidationMajorShadowSurface)return;
+    shadowBounds.setFromObject(object);
+    const small=shadowBounds.getSize(detailSize).length()<.35;
+    let interiorParent=false,parent=object.parent;
+    while(parent&&parent!==g){
+      if(/control|wafer|chamber|heater|carriage|tray/i.test(parent.name||'')){interiorParent=true;break}
+      parent=parent.parent;
+    }
+    const emissive=(object.material?.emissiveIntensity||0)>0;
+    if(small||object.userData.interactive||interiorParent||object.material?.transparent||emissive){
+      object.castShadow=false;
+      object.receiveShadow=false;
+    }
+  });
   return{
     lamp:lampReady,statusLamps:{alarm:lampAlarm,heating:lampHeating,ready:lampReady},
-    door,doorHandle,doorMaxAngle,chamberTarget,startBtn,stopBtn,controls,wafer,waferPivot,
+    door,doorHandle,doorMaxAngle,chamberTarget,startBtn,stopBtn,controls,wafer,waferPivot,waferSlots,slotPitch:Math.abs(slotStep),
     waferHome,waferLoad,waferRotation:new THREE.Euler(0,0,0),carriage,carriageClosedZ,carriageOpenZ,
     readouts,heaters,oxygenValve,oxygenValveRestZ:oxygenValve?.rotation.z||0,gasParticles,modelHull:groupNodes.get('group_body'),
     colliderParts:['group_body','group_furnace_fixed','group_services','group_controls','group_safety_door'].map(id=>groupNodes.get(id)),
@@ -1550,10 +1768,12 @@ function createOxidationFurnaceModel(g,s,i){
 }
 function createMachine(s,i){
   const g=new THREE.Group(),x=s.side*6.65;
-  g.position.set(x,0,s.z);g.rotation.y=s.side<0?Math.PI/2:-Math.PI/2;scene.add(g);
+  g.position.set(x,0,s.z);g.rotation.y=s.side<0?Math.PI/2:-Math.PI/2;
+  if(s.type==='spinner'||s.type==='deposition')g.scale.setScalar(.45);
+  scene.add(g);
   const photoModel=s.type==='spinner'?createPhotolithographyMachine(g,s,i):null;
   const furnaceModel=s.type==='deposition'?createOxidationFurnaceModel(g,s,i):null;
-  if(photoModel||furnaceModel)g.scale.setScalar(.45);
+  if(furnaceModel)furnaceModel.waferSlots.forEach(slot=>slot.snapRadius=Math.min(.22,furnaceModel.slotPitch*g.scale.x*.7));
   const lamp=photoModel?.lamp||furnaceModel?.lamp||machineShell(g,s),accent=mat(s.color,.35,.25),dark=mat(0x0b1620,.65,.24),steel=mat(0x9fb4bf,.82,.2),copper=mat(0xd47e4a,.8,.22),gold=mat(0xdfb84c,.85,.18);
   const isRta=s.type==='furnace'&&s.name.includes('Rapid');
   const doorStyle=s.type==='deposition'?'tube':s.type==='spinner'?'dome':s.type==='rie'||s.type==='metal'?'vacuum':s.type==='furnace'?'oven':'framed';
@@ -1620,16 +1840,45 @@ function createMachine(s,i){
     cyl(.06,.3,steel,g,0,2.8,.35,12);
     effects.push({kind:'rta',index:i,lampMat,wafer,light:chamberLight});
   }else if(s.type==='aligner'){
-    // Mask Aligner & I-Line Exposure: XYtheta chuck stage, suspended quartz photomask in micrometer frame, overhead Hg-arc condenser + shutter
+    // The reticle is chrome-on-quartz; the stage performs XY-theta registration before UV exposure.
     const stage=box(.9,.12,.9,dark,g,0,1.74,.35);
-    const maskFrame=box(.96,.04,.96,steel,g,0,2.14,.35);
-    box(.74,.02,.74,new THREE.MeshPhysicalMaterial({color:0xaaf5ff,transparent:true,opacity:.35,roughness:.08,depthWrite:false}),g,0,2.14,.35);
-    box(.16,.95,.22,dark,g,-.68,2.25,-.2);
-    const head=new THREE.Group();head.position.set(0,2.54,.35);g.add(head);
-    cyl(.32,.28,dark,head,0,.18,0,20);cyl(.2,.24,copper,head,0,-.06,0,20);
+    box(.82,.045,.82,steel,g,0,1.825,.35);
+    box(.055,.055,.94,steel,g,-.48,1.67,.35);box(.055,.055,.94,steel,g,.48,1.67,.35);
+    box(.94,.035,.055,steel,g,0,1.65,-.13);box(.94,.035,.055,steel,g,0,1.65,.83);
+    cyl(.34,.045,mat(0x53636b,.82,.22),g,0,1.785,.35,40);
+    for(let pin=0;pin<3;pin++){const a=pin*Math.PI*2/3;cyl(.012,.065,gold,g,Math.cos(a)*.29,1.82,.35+Math.sin(a)*.29,8)}
+    box(.96,.035,.96,steel,g,0,2.14,.35);
+    const quartzMask=box(.76,.018,.76,new THREE.MeshPhysicalMaterial({color:0xaaf5ff,transparent:true,opacity:.28,roughness:.08,metalness:0,depthWrite:false,side:THREE.DoubleSide}),g,0,2.168,.35);
+    const chrome=mesh(new THREE.PlaneGeometry(.72,.72),new THREE.MeshBasicMaterial({map:photomaskTextures().chrome,transparent:true,opacity:.96,depthWrite:false,side:THREE.DoubleSide,toneMapped:false}),g,0,2.178,.35);
+    chrome.rotation.x=-Math.PI/2;chrome.name='photomask-chrome-reticle';
+    for(const x of [-.47,.47]){
+      box(.045,.28,.055,steel,g,x,2.0,.35);
+      const clamp=cyl(.045,.055,copper,g,x,2.02,.35,12);clamp.rotation.z=Math.PI/2;
+    }
+    for(const x of [-.48,.48])for(const z of [-.13,.83]){
+      const knob=cyl(.035,.06,gold,g,x,2.205,z,12);knob.rotation.z=Math.PI/2;
+    }
+    const head=new THREE.Group();head.position.set(0,2.58,.35);g.add(head);
+    box(.66,.34,.62,dark,head,0,.06,0);
+    cyl(.24,.18,copper,head,0,-.2,0,24);
+    const sourceMaterial=new THREE.MeshStandardMaterial({color:0x9186ff,metalness:.1,roughness:.22,emissive:0x685cff,emissiveIntensity:.08});
+    const source=cyl(.105,.09,sourceMaterial,head,0,-.34,0,20);
+    const lensMat=new THREE.MeshPhysicalMaterial({color:0x9caaff,transparent:true,opacity:.46,roughness:.06,metalness:.05,depthWrite:false});
+    for(const y of [-.43,-.5])cyl(.145,.025,lensMat,head,0,y,0,28);
+    const alignmentLenses=[];
+    for(const x of [-.55,.55]){
+      cyl(.09,.2,dark,g,x,2.36,.35,16);
+      const lens=mesh(new THREE.CircleGeometry(.058,20),new THREE.MeshBasicMaterial({color:0x79eaff,transparent:true,opacity:.12,depthWrite:false,toneMapped:false}),g,x,2.252,.35);
+      lens.rotation.x=-Math.PI/2;alignmentLenses.push(lens);
+    }
     const shutter=box(.42,.025,.42,steel,g,0,2.34,.35);
-    const beam=cyl(.34,.52,new THREE.MeshBasicMaterial({color:0x42f0ff,transparent:true,opacity:.04,depthWrite:false}),g,0,2.08,.35,24);
-    effects.push({kind:'aligner',index:i,stage,shutter,beam,wafer,light:chamberLight});
+    box(.66,.035,.055,steel,g,0,2.385,.35);
+    cyl(.055,.2,dark,g,-.33,2.34,.35,16);
+    const beam=mesh(new THREE.CylinderGeometry(.075,.29,.72,32,1,true),new THREE.MeshBasicMaterial({color:0x827aff,transparent:true,opacity:.01,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide,toneMapped:false}),g,0,2.075,.35);
+    beam.castShadow=false;beam.receiveShadow=false;
+    const beamHalo=mesh(new THREE.CylinderGeometry(.14,.35,.72,32,1,true),new THREE.MeshBasicMaterial({color:0x827aff,transparent:true,opacity:.008,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide,toneMapped:false}),g,0,2.075,.35);
+    beamHalo.castShadow=false;beamHalo.receiveShadow=false;
+    effects.push({kind:'aligner',index:i,stage,stageHome:stage.position.clone(),shutter,shutterHome:shutter.position.clone(),beam,beamHalo,source,sourceMaterial,alignmentLenses,wafer,waferHome:wafer.position.clone(),waferRotation:wafer.rotation.clone(),light:chamberLight});
   }else if(s.type==='wetbench'){
     // Developer Wet Bench: white PVDF basin, SRD rotor cup, sloshing fluid surface, sweeping spray arm, rear slotted exhaust plenum
     box(1.52,.16,1.28,mat(0xdce8ee,.1,.32),g,0,1.68,.2);
@@ -1715,7 +1964,7 @@ function createMachine(s,i){
     group:g,kind:'fabrication',shroud,lamp,modelHull:photoModel?.modelHull||furnaceModel?.modelHull||null,station:s,index:i,
     world:new THREE.Vector3(x,1.5,s.z),door,doorHandle:photoModel?.doorHandle||furnaceModel?.doorHandle||door.userData.handle,
     doorMaxAngle:photoModel?.doorMaxAngle||furnaceModel?.doorMaxAngle||Math.PI/2,
-    wafer,waferPivot:photoModel?.waferPivot||furnaceModel?.waferPivot||null,
+    wafer,waferPivot:photoModel?.waferPivot||furnaceModel?.waferPivot||null,waferSlots:furnaceModel?.waferSlots||null,bodies:furnaceModel?[]:null,
     waferHome:photoModel?.waferHome||furnaceModel?.waferHome||new THREE.Vector3(0,1.82,.35),
     waferLoad:photoModel?.waferLoad||furnaceModel?.waferLoad||new THREE.Vector3(0,1.45,1.75),
     waferRotation:furnaceModel?.waferRotation||null,tray,panel,chamberTarget,controls,
@@ -1889,11 +2138,38 @@ function animateEffects(t,dt){
       if(e.light)e.light.color.setHex(0xffbe55);
     }else if(e.kind==='aligner'){
       const line=st?.values?.line||'365 nm I-line';
-      const hex=line.includes('405')?0x4c7eff:line.includes('248')?0xe25bff:0x42f0ff;
-      e.beam.material.color.setHex(hex);if(e.light)e.light.color.setHex(hex);
-      e.beam.material.opacity=on?.32+.1*Math.sin(t*12):.03;
-      e.shutter.position.x=lerp(e.shutter.position.x,on?.42:0,1-Math.exp(-dt*8));
-      if(on){e.stage.position.x=Math.sin(t*3)*.04;if(e.wafer)e.wafer.position.x=e.stage.position.x}else{e.stage.position.x=0}
+      const hex=line.includes('405')?0x637bff:line.includes('248')?0xb348ff:0x8978ff;
+      const cycleSeconds=on?st.cycle?.processSeconds||0:st?.state==='done'?state.records[e.index]?.processSeconds||0:0;
+      const progress=clamp(cycleSeconds/Math.max(1,stations[e.index].targetSeconds),0,1);
+      const alignmentProgress=progress<.28?Math.pow(progress/.28,2)*(3-2*progress/.28):1;
+      const aligned=on||st?.state==='done';
+      const offset=aligned?1-alignmentProgress:0;
+      const overlay=clamp(Number(st?.values?.overlay)||0,0,3);
+      const stageX=aligned?offset*.022+alignmentProgress*overlay*.0015+Math.sin(t*2.1)*offset*.004:0;
+      const stageZ=aligned?-offset*.016+alignmentProgress*overlay*.0008+Math.cos(t*1.7)*offset*.003:0;
+      const theta=aligned?offset*.018+alignmentProgress*overlay*.0012:0;
+      e.stage.position.x=e.stageHome.x+stageX;
+      e.stage.position.z=e.stageHome.z+stageZ;
+      e.stage.rotation.y=theta;
+      if(aligned&&e.wafer){
+        e.wafer.position.x=e.waferHome.x+stageX;
+        e.wafer.position.z=e.waferHome.z+stageZ;
+        e.wafer.rotation.y=e.waferRotation.y+theta;
+      }
+      const shutterTarget=e.shutterHome.x+(on?clamp((progress-.25)/.1,0,1)*.54:0);
+      e.shutter.position.x=lerp(e.shutter.position.x,shutterTarget,1-Math.exp(-dt*10));
+      const shutterOpen=clamp((e.shutter.position.x-e.shutterHome.x)/.54,0,1);
+      const dose=clamp((st?.metric||0)/Math.max(1,stations[e.index].metric.target),0,1);
+      e.beam.material.color.setHex(hex);e.beamHalo.material.color.setHex(hex);
+      e.beam.material.opacity=on?shutterOpen*(.035+.13*dose+.012*Math.sin(t*13)):0;
+      e.beamHalo.material.opacity=on?shutterOpen*(.012+.035*dose):0;
+      e.sourceMaterial.color.setHex(hex);e.sourceMaterial.emissive.setHex(hex);
+      e.sourceMaterial.emissiveIntensity=on?.28+.35*shutterOpen+.06*Math.sin(t*18):.05;
+      if(e.light){e.light.color.setHex(hex);e.light.intensity=on?shutterOpen*(.18+.48*dose):0}
+      e.alignmentLenses.forEach((lens,index)=>{
+        lens.material.color.setHex(hex);
+        lens.material.opacity=on&&progress<.28?.2+.3*(.5+.5*Math.sin(t*15+index*Math.PI)):.08;
+      });
     }else if(e.kind==='wetbench'){
       if(e.fluidSurface){
         e.fluidSurface.rotation.x=on?Math.sin(t*3.1)*.07:0;
@@ -1937,7 +2213,8 @@ function updateBenchmark(){const runs=getRuns().sort((a,b)=>a.time-b.time),b=ben
 function getActivityRecords(){try{const stored=localStorage.getItem(ACTIVITY_RECORDS_KEY);if(stored!==null){const records=JSON.parse(stored);return Array.isArray(records)?records:[]}const migrated=[];for(const run of getRuns())(run.processes||[]).forEach((process,index)=>{if(!process)return;migrated.push({user:run.user||'Operator',lotId:run.lotId||'',activity:stations[index]?.short||`Process ${index+1}`,timeMs:Math.round((process.processSeconds||0)*1000),success:Number(process.score)||0,date:run.date||''})});localStorage.setItem(ACTIVITY_RECORDS_KEY,JSON.stringify(migrated));return migrated}catch{return[]}}
 function recordActivity(activity,timeMs,success,lotId=state.lotId){const records=getActivityRecords();records.push({user:state.username||'Operator',lotId,activity,timeMs:Math.max(0,Math.round(timeMs)),success:clamp(Number(success)||0,0,100),date:new Date().toISOString(),mode:tutorialMode?'Tutorial':'Run'});try{localStorage.setItem(ACTIVITY_RECORDS_KEY,JSON.stringify(records.slice(-1500)))}catch{}updateActivityLeaderboard()}
 function updateActivityLeaderboard(){const body=$('activityLeaderboard');if(!body)return;const user=$('username')?.value.trim().toLowerCase()||'',records=getActivityRecords().filter(record=>!user||(record.user||'').toLowerCase()===user),activities=['Linear regression','Circuit repair','Two-layer layout',...stations.slice(1).map(station=>station.short)],bestByActivity=new Map();for(const record of records){const best=bestByActivity.get(record.activity);if(!best||record.timeMs<best.timeMs)bestByActivity.set(record.activity,record)}body.innerHTML=activities.map(activity=>{const record=bestByActivity.get(activity);return`<tr><td>${escapeHtml(activity)}</td><td>${record?formatTime(record.timeMs):'--:--.---'}</td><td>${record?Number(record.success).toFixed(1)+'%':'--'}</td></tr>`}).join('');const bestSuccess=records.length?Math.max(...records.map(record=>Number(record.success)||0)):null;$('activitySummary').textContent=`${records.length} completed activities · Best success ${bestSuccess==null?'--':bestSuccess.toFixed(1)+'%'}`;$('scoreboardOperator').textContent=user?escapeHtml($('username').value.trim().toUpperCase()):'ALL OPERATORS'}
-function beginMenuRun(tutorial){let username=$('username').value.trim();if(!username){if(renderer?.xr?.isPresenting)username='VR Operator';else{$('menuNotice').textContent='Enter a username to save your activity records.';$('username').focus();return}}$('username').value=username;userPreferences.username=username;saveUserPreferences();state.username=username;$('operator').textContent=username;tutorialMode=tutorial;tutorialLastObjective='';tutorialDismissed=false;state.started=true;state.paused=false;$('intro').style.display='none';$('xrButton').style.display='block';newRun();if(tutorial){startControlsTraining(renderer?.xr?.isPresenting?'vr':'desktop');return}try{renderer.domElement.requestPointerLock?.()?.catch(()=>{})}catch{}refreshTutorialCoach()}
+function setChildMode(enabled){childModeEnabled=!!enabled;userPreferences.childMode=childModeEnabled;document.body.classList.toggle('child-mode',childModeEnabled);const qualityLabel=$('hudQuality')?.previousElementSibling;if(qualityLabel)qualityLabel.textContent=childModeEnabled?'PROGRESS':'EST. QUALITY';saveUserPreferences();applyGuiTextSize();if(renderer?.xr?.isPresenting)drawXRHandset(performance.now())}
+function beginMenuRun(tutorial){tutorial=!!tutorial||childModeEnabled;let username=$('username').value.trim();if(!username){if(childModeEnabled)username='Guest';else if(renderer?.xr?.isPresenting)username='VR Operator';else{$('menuNotice').textContent='Enter a username to save your activity records.';$('username').focus();return}}$('username').value=username;userPreferences.username=username;saveUserPreferences();state.username=username;$('operator').textContent=username;tutorialMode=tutorial;tutorialLastObjective='';tutorialDismissed=false;state.started=true;state.paused=false;$('intro').style.display='none';$('xrButton').style.display='block';newRun();if(tutorial){startControlsTraining(renderer?.xr?.isPresenting?'vr':'desktop');return}try{renderer.domElement.requestPointerLock?.()?.catch(()=>{})}catch{}refreshTutorialCoach()}
 function showDesktopPause(){if(!state.started||renderer.xr.isPresenting)return;state.paused=true;$('desktopPausePanel').hidden=false;$('controlHelpPanel').hidden=true;$('settingsPanel').hidden=true;document.exitPointerLock?.();$('pauseResume').focus()}
 function resumeDesktop(){state.paused=false;$('desktopPausePanel').hidden=true;$('controlHelpPanel').hidden=true;if(state.started)renderer.domElement.requestPointerLock?.()}
 function showControlHelp(){if(state.started){state.paused=true;document.exitPointerLock?.()}$('desktopPausePanel').hidden=true;$('controlHelpPanel').hidden=false;$('closeControlHelp').focus()}
@@ -1967,11 +2244,18 @@ function onDesktopKeydown(event){
 }
 function refreshTutorialCoach(){
   const panel=$('tutorialCoach');if(!panel)return;
-  if(!tutorialMode||!userPreferences.tutorialHints||!state.started){panel.hidden=true;return}
+  if(!tutorialMode||(!childModeEnabled&&!userPreferences.tutorialHints)||!state.started){panel.hidden=true;return}
   let title=$('objectiveMain').textContent,description=$('objectiveSub').textContent;
   const inDesign=designMode.phase==='active'||designMode.phase==='world'||designWorld.active;
   const pips=$('tutorialPips');
-  if(!state.runStart&&!state.carrying){
+  if(childModeEnabled){
+    const objective=childObjectiveForState(),done=CHILD_STAGES.filter(index=>state.records[index]).length;
+    title=objective.title;description=objective.detail;
+    if(pips){
+      const cls=(complete,current)=>complete?'tut-pip done':current?'tut-pip now':'tut-pip';
+      pips.innerHTML=`<span class="${cls(!!state.runStart,!state.runStart)}">1. PICK UP WAFER</span>`+CHILD_STAGES.map((index,position)=>`<span class="${cls(!!state.records[index],state.current===index&&!state.records[index])}">${position+2}. ${['BLUE FURNACE','COATING SPINNER','WARM OVEN'][position]}</span>`).join('');
+    }
+  }else if(!state.runStart&&!state.carrying){
     title='Pick up a wafer from the robot arm';
     description='Wait for the stock robot arm to offer the wafer over the glowing ring, then hold Left Mouse (or VR Trigger) to pick it up.';
     if(pips)pips.innerHTML='<span class="tut-pip now">1. PICK UP WAFER FROM ROBOT</span><span class="tut-pip">2. DESIGN TERMINAL</span>';
@@ -1993,10 +2277,11 @@ function refreshTutorialCoach(){
     }
   }
   const key=`${title}|${description}`;if(key!==tutorialLastObjective){tutorialLastObjective=key;tutorialDismissed=false}
-  const designActive=parallel?.active?.nextStage===0;$('tutorialStep').textContent=designActive?`GUIDED DESIGN · ${designMode.step+1}/3`:`GUIDED PRODUCTION · ${Math.min(state.current+1,stations.length)}/${stations.length}`;
+  const designActive=parallel?.active?.nextStage===0;$('tutorialStep').textContent=childModeEnabled?`CHILD-FRIENDLY RUN · ${childProgressStep()}/4`:designActive?`GUIDED DESIGN · ${designMode.step+1}/3`:`GUIDED PRODUCTION · ${Math.min(state.current+1,stations.length)}/${stations.length}`;
   $('tutorialTitle').textContent=title;$('tutorialText').textContent=description;panel.hidden=tutorialDismissed;
 }
 function setupLaunchMenu(){
+  if($('childModeToggle')){$('childModeToggle').checked=childModeEnabled;document.body.classList.toggle('child-mode',childModeEnabled);$('childModeToggle').addEventListener('change',event=>setChildMode(event.target.checked))}
   $('username').value=userPreferences.username;$('scoreboardOperator').textContent=userPreferences.username?userPreferences.username.toUpperCase():'ALL OPERATORS';updateActivityLeaderboard();
   $('username').addEventListener('input',()=>{userPreferences.username=$('username').value.trim();saveUserPreferences();$('menuNotice').textContent='';updateActivityLeaderboard()});
   $('startGame').onclick=()=>beginMenuRun(false);$('startTutorial').onclick=()=>beginMenuRun(true);
@@ -2018,11 +2303,31 @@ function currentElapsed(){return state.runStart?(state.completed?state.elapsed:p
 function quality(){const done=state.records.filter(Boolean);return done.length?done.reduce((a,r)=>a+r.score,0)/done.length:100}        
 function updateHUD(){const s=stations[state.current],st=status[state.current];$('hudStage').textContent=state.completed?'Lot complete':!state.carrying&&!state.records.length?'Wafer stock':s?.short||'Complete';$('hudWafer').textContent=state.carrying?'In hand':state.cycle?'In process':st&&['loaded','loadedDoorOpen','running','done'].includes(st.state)?'At station':state.completed?'Released':'Not issued';$('hudQuality').textContent=state.runStart?quality().toFixed(1)+'%':'Awaiting run';$('lotProgress').style.width=(state.records.filter(Boolean).length/stations.length*100)+'%';const ms=currentElapsed();$('hudTime').textContent=formatTime(ms);const b=benchmarks();$('hudTime').style.color=b.best==null||ms<=b.best?'#67f6a3':b.median==null||ms<=b.median?'#ffcf56':'#ffffff';refreshWaferVisual(state.handWafer);const layerLines=[];if(state.runStart)layerLines.push('<span>✓ Blank P-type CCD substrate</span>');if(state.records[0])layerLines.push(`<span>Recipe: ${escapeHtml(state.pattern)}</span>`);state.records.forEach((r,i)=>{if(i>0&&r)layerLines.push(`<span>${stations[i].short}: ${formatMetric(r.metric,stations[i].metric)} ${stations[i].metric.unit}</span>`)});$('waferLayers').innerHTML='<b>CARRIED WAFER</b>'+(layerLines.length?layerLines.join(''):'<span>No wafer issued</span>');        
 if(state.completed){$('objectiveMain').textContent='Lot complete — manufacturing record released';$('objectiveSub').textContent='Review the report or start another wafer run.'}else if(state.awaitingDelivery){$('objectiveMain').textContent='Submit wafer at Final Delivery Bench';$('objectiveSub').textContent='Place the wafer onto the illuminated green submission pad at the far end of the cleanroom.'}else if(!state.runStart){$('objectiveMain').textContent='Pick up the blank 200 mm wafer';$('objectiveSub').textContent='Take the wafer offered by the stock robot arm (grab with Left Mouse or VR trigger).'}else if(st){const name=s.name;if(st.state==='ready'&&state.carrying){$('objectiveMain').textContent='Open '+name+' and load the wafer';$('objectiveSub').textContent='Pull or click the chamber door open, then seat the wafer inside.'}else if(st.state==='loadedDoorOpen'){$('objectiveMain').textContent='Close the chamber door';$('objectiveSub').textContent='START beside the door remains interlocked until the door latches shut.'}else if(st.state==='loaded'){$('objectiveMain').textContent='Set the recipe and start '+name;$('objectiveSub').textContent='Adjust lower dials/sliders, then press green START right beside the door.'}else if(st.state==='running'){$('objectiveMain').textContent=name+' is running (door locked)';$('objectiveSub').textContent='Watch through the clear hood and press red STOP beside the door at the endpoint.'}else if(st.state==='done'){$('objectiveMain').textContent='Open '+name+' and collect the wafer';$('objectiveSub').textContent='Open the door, pick up the wafer by hand, then close the door.'}else if(st.state==='unloadedDoorOpen'){$('objectiveMain').textContent='Close '+name+' after unloading';$('objectiveSub').textContent='The next traveller operation releases when the door latches shut.'}else{$('objectiveMain').textContent='Proceed to '+name;$('objectiveSub').textContent=s.desc}}}        
+const standardUpdateHUD=updateHUD;
+updateHUD=function(){
+  standardUpdateHUD();
+  if(!childModeEnabled)return;
+  const objective=childObjectiveForState(),completed=doneChildStages();
+  const progressLabel=$('hudQuality')?.previousElementSibling;if(progressLabel)progressLabel.textContent='PROGRESS';
+  $('hudStage').textContent=state.completed?'Wafer complete':state.awaitingDelivery?'Deliver wafer':`Step ${Math.min(completed+1,3)} of 3`;
+  $('hudWafer').textContent=state.carrying?'In your hand':state.cycle?'Machine working':state.awaitingDelivery?'Ready to deliver':state.runStart?'At a machine':'Waiting for wafer';
+  $('hudQuality').textContent=`${completed} of 3 steps`;
+  $('lotProgress').style.width=`${(state.awaitingDelivery||state.completed?100:completed/CHILD_STAGES.length*100)}%`;
+  $('objectiveMain').textContent=objective.title;
+  $('objectiveSub').textContent=objective.detail;
+  $('waferLayers').innerHTML='<b>YOUR WAFER</b><span>Follow the green marker. Dropping it is okay.</span>';
+};
 function valueText(c,v){if(c.kind==='choice')return v;const decimals=c.step<1?(String(c.step).split('.')[1]||'').length:0;return Number(v).toFixed(decimals)+' '+c.unit}        
 function specText(c){return c.kind==='choice'?'Required: '+c.target:`Required: ${c.target} ± ${c.tol} ${c.unit}`}        
 function controlFitness(c,v){if(c.kind==='choice')return v===c.target?100:0;return clamp(100-Math.abs(Number(v)-c.target)/c.tol*25,0,100)}        
 function machineStateText(st){return st.state.replace(/([A-Z])/g,' $1').toUpperCase()}        
 function updateMachineGui(){const target=state.focus?.userData,m=target?.machineIndex!=null?machines[target.machineIndex+1]:state.nearest?.index!=null?machines[state.nearest.index+1]:null;if(!m){$('machineGui').classList.remove('active');$('machineName').textContent='NO MACHINE TARGETED';return}$('machineGui').classList.add('active');const s=m.station,st=status[m.index];$('machineName').textContent=s.name.toUpperCase();$('machineState').textContent=machineStateText(st);$('recipeText').innerHTML=`<b>${s.short}</b><br>${s.desc}<br><span style="color:#7f9cab">${s.note}</span>`;if(target?.type==='control'){const c=s.controls.find(x=>x.key===target.controlKey);$('controlLabel').textContent=c.label.toUpperCase();$('controlValue').textContent=valueText(c,st.values[c.key]);$('controlSpec').textContent=specText(c)}else if(target?.type==='button'){$('controlLabel').textContent=(target.label||'BUTTON').toUpperCase();$('controlValue').textContent=buttonEnabled(target)?'ENABLED':'INTERLOCKED';$('controlSpec').textContent=buttonHint(target)}else{$('controlLabel').textContent='POINT AT A DIAL, SLIDER OR BUTTON';$('controlValue').textContent='—';$('controlSpec').textContent='Mouse wheel adjusts the targeted control'}const metric=st.metric||0,ratio=metric/s.metric.target;$('metricLabel').textContent=s.metric.label.toUpperCase();$('metricValue').textContent=`${formatMetric(metric,s.metric)} / ${s.metric.target} ${s.metric.unit}`;$('metricFill').style.width=clamp(ratio*100,0,100)+'%';$('metricFill').style.background=ratio>1.08?'linear-gradient(90deg,#ffcf56,#ff6579)':'linear-gradient(90deg,#53e7ff,#67f6a3)'}        
+const standardUpdateMachineGui=updateMachineGui;
+updateMachineGui=function(){
+  standardUpdateMachineGui();
+  const help=document.querySelector('.machine-help');
+  if(help)help.textContent=childModeEnabled?'Open the door, place your wafer inside, close it, then press green START.':'Door interlocks are enforced. Pull or click the chamber door to open/close; press START and STOP beside the door.';
+};
 function formatMetric(v,m){const d=m.unit==='µm'||m.unit.includes('ions')?2:m.unit==='%'||m.unit==='samples'||m.unit==='nm'||m.unit==='s'?1:1;return Number(v).toFixed(d)}        
 function buttonHint(d){
   if(d.kind==='stock')return'Issues one tracked blank wafer';
@@ -2080,6 +2385,18 @@ function showReport(before=benchmarks()){
   $('report').style.display=renderer.xr.isPresenting?'none':'grid';
   if(renderer.xr.isPresenting)showXROverlay('complete');
 }
+const standardShowReport=showReport;
+showReport=function(before=benchmarks()){
+  standardShowReport(before);
+  if(!childModeEnabled)return;
+  document.querySelector('#report .eyebrow').textContent='CHILD-FRIENDLY RUN COMPLETE';
+  $('reportGrade').textContent='GREAT!';
+  $('reportGrade').style.color='#67f6a3';
+  $('reportTitle').textContent='You made a wafer!';
+  $('reportSub').textContent='You grew oxide, coated the wafer, and baked it. Great job! Ask an adult if you need help leaving the headset.';
+  $('closeReport').textContent='KEEP EXPLORING';
+  $('newLot').textContent='MAKE ANOTHER WAFER';
+};
 function updateTransfers(dt){status.forEach((st,i)=>{const m=machines[i+1];if(st.transfer){st.transfer.t=clamp(st.transfer.t+dt/1.35,0,1);const u=st.transfer.mode==='load'?st.transfer.t:1-st.transfer.t;const position=m.waferLoad.clone().lerp(m.waferHome,u);position.y+=Math.sin(st.transfer.t*Math.PI)*.2;setMachineWaferPosition(m,position);if(st.transfer.t>=1){if(st.transfer.mode==='load'){st.state='loadedDoorOpen';setMachineWaferPosition(m,m.waferHome);refreshWaferVisual(m.wafer);toast('Wafer seated. Close the chamber door.')}else{m.wafer.visible=false;state.carrying=true;state.handWafer.visible=true;refreshWaferVisual(state.handWafer);st.state='unloadedDoorOpen';toast('Wafer collected. Close the chamber door.')}st.transfer=null;updateAll()}}})}
 function updateDoors(dt){
   status.forEach((st,i)=>{
@@ -2123,13 +2440,49 @@ function updateDoors(dt){
 }
 function updateCycle(now){if(!state.cycle)return;const c=state.cycle,s=stations[c.i],st=status[c.i],m=machines[c.i+1];c.processSeconds=(now-c.start)/1000*c.timeScale;st.metric=calculateMetric(c.i,c.processSeconds);const ratio=st.metric/s.metric.target;if(m?.wafer)refreshWaferVisual(m.wafer,c.i,ratio,st.values);updateModelReadouts(c.i);$('cycleName').textContent=s.name.toUpperCase();$('cycleTime').textContent=`${c.processSeconds.toFixed(1)} process s · ${formatMetric(st.metric,s.metric)} ${s.metric.unit}`;$('cycleFill').style.width=clamp(ratio*100,0,100)+'%';updateMachineGui()}
 function adjustControl(d,dir){const i=d.machineIndex,st=status[i],s=stations[i];if(i!==state.current||!['ready','loadedDoorOpen','loaded'].includes(st.state)){toast('Recipe controls are locked in the current machine state.','warn');return}const c=s.controls.find(x=>x.key===d.controlKey);if(c.kind==='choice'){let n=c.options.indexOf(st.values[c.key]);n=(n+dir+c.options.length)%c.options.length;st.values[c.key]=c.options[n]}else st.values[c.key]=clamp(Number((st.values[c.key]+dir*c.step).toFixed(8)),c.min,c.max);updateControlMeshes(i);updateMachineGui()}        
-function updateControlMeshes(i){const s=stations[i],st=status[i],m=machines[i+1];if(!s||!st||!m||!Array.isArray(m.controls)||m.controls.length===0)return;s.controls.forEach((c,j)=>{const ref=m.controls[j];if(!ref)return;const v=st.values[c.key];let n=c.kind==='choice'?c.options.indexOf(v)/Math.max(1,c.options.length-1):(v-c.min)/(c.max-c.min);if(ref.track&&ref.mesh)ref.mesh.position.y=1.36-Math.floor(j/2)*.64+(n-.5)*.34;else{const target=ref.rotor||ref.mesh;if(target)target.rotation.z=-2.25+n*4.5}});if(m.modelReadouts){if(m.modelReadouts.rpm)m.modelReadouts.rpm(valueText(s.controls.find(c=>c.key==='rpm'),st.values.rpm));if(m.modelReadouts.flow&&s.controls.some(c=>c.key==='rpm'))m.modelReadouts.flow(valueText(s.controls.find(c=>c.key==='flow'),st.values.flow));if(m.modelReadouts.volume)m.modelReadouts.volume(valueText(s.controls.find(c=>c.key==='volume'),st.values.volume));if(m.modelReadouts.render)m.modelReadouts.render(s,st)}}
+function updateControlMeshes(i){
+  const s=stations[i],st=status[i],m=machines[i+1];
+  if(!s||!st||!m||!Array.isArray(m.controls)||m.controls.length===0)return;
+  s.controls.forEach((c,j)=>{
+    const ref=m.controls[j];
+    if(!ref)return;
+    const v=st.values[c.key];
+    const n=c.kind==='choice'?c.options.indexOf(v)/Math.max(1,c.options.length-1):(v-c.min)/(c.max-c.min);
+    if(ref.track&&ref.mesh){
+      const homeY=Number.isFinite(ref.homeY)?ref.homeY:1.36-Math.floor(j/2)*.64;
+      ref.mesh.position.y=homeY+(n-.5)*(ref.travel||.34);
+    }else{
+      const target=ref.rotor||ref.mesh;
+      if(target)target.rotation.z=-2.25+n*4.5;
+    }
+  });
+  if(m.modelReadouts){
+    if(m.modelReadouts.rpm)m.modelReadouts.rpm(valueText(s.controls.find(c=>c.key==='rpm'),st.values.rpm));
+    if(m.modelReadouts.flow&&s.controls.some(c=>c.key==='rpm'))m.modelReadouts.flow(valueText(s.controls.find(c=>c.key==='flow'),st.values.flow));
+    if(m.modelReadouts.volume)m.modelReadouts.volume(valueText(s.controls.find(c=>c.key==='volume'),st.values.volume));
+    if(m.modelReadouts.render)m.modelReadouts.render(s,st);
+  }
+}
 function raycastFocus(){if(renderer.xr.isPresenting){setXRFocus();return}raycaster.setFromCamera({x:0,y:0},camera);const hits=raycaster.intersectObjects(interactives,false);let found=null;for(const h of hits){const d=h.object.getWorldPosition(new THREE.Vector3()).distanceTo(camera.getWorldPosition(new THREE.Vector3()));if(d<3.4){found=h.object;break}}if(state.focus!==found){if(state.focus?.material?.emissive)state.focus.material.emissiveIntensity=state.focus.userData.type==='button'?.42:.25;state.focus=found;if(found?.material?.emissive)found.material.emissiveIntensity=.9}const tag=$('focusTag');tag.style.opacity=found?'1':'0';if(found){const d=found.userData;tag.textContent=d.type==='control'?`${d.label} — WHEEL TO ADJUST`:`${d.label} — CLICK / E`;const enabled=d.type==='control'||buttonEnabled(d);tag.style.borderColor=enabled?'#53e7ff':'#ff6579';$('actionBtn').disabled=!enabled;$('actionBtn').textContent=d.type==='control'?`ADJUST ${d.label.toUpperCase()} [WHEEL]`:`PRESS ${d.label.toUpperCase()} [E]`}else{$('actionBtn').disabled=true;$('actionBtn').textContent='POINT AT A MACHINE CONTROL'}updateMachineGui()}        
 function getNearest(){let best=null,dist=3.5;stations.forEach((s,i)=>{const d=Math.hypot(player.position.x-s.side*6.65,player.position.z-s.z);if(d<dist){dist=d;best={index:i,name:s.name}}});const ds=Math.hypot(player.position.x,player.position.z-10);if(ds<dist){dist=ds;best={index:null,name:'Blank Wafer Stock'}}if(deliveryStation){const dd=Math.hypot(player.position.x,player.position.z+40.2);if(dd<dist)best={index:null,name:'Final Delivery Bench'}}state.nearest=best;$('prompt').textContent=best?.name==='Final Delivery Bench'?'Place completed wafer onto the green submission pad':best?'Point at the physical machine panel':'Follow the illuminated floor route'}
 function updateMovement(dt){if(renderer.xr.isPresenting||!state.started||document.pointerLockElement!==renderer.domElement)return;state.crouching=!!(keys.ShiftLeft||keys.ShiftRight);const moving=!!(keys.KeyW||keys.KeyA||keys.KeyS||keys.KeyD||keys.ArrowUp||keys.ArrowDown||keys.ArrowLeft||keys.ArrowRight);state.sprinting=!!(keys.ControlLeft||keys.ControlRight)&&moving&&!state.crouching;const tau=3.34,target=state.sprinting?0:1;state.stamina=target+(state.stamina-target)*Math.exp(-dt/tau);const walk=state.crouching?1.2:2.75,added=state.sprinting?4.4*state.stamina:0,speed=walk+added;let f=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0),r=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),len=Math.hypot(f,r)||1;f/=len;r/=len;let nx=clamp(player.position.x+(-Math.sin(yaw)*f+Math.cos(yaw)*r)*speed*dt,-8.25,8.25),nz=clamp(player.position.z+(-Math.cos(yaw)*f-Math.sin(yaw)*r)*speed*dt,-40.5,11.2);for(const c of colliders){if(Math.abs(nx-c.x)<c.w/2+.34&&Math.abs(nz-c.z)<c.d/2+.34){nx=player.position.x;nz=player.position.z;break}}player.position.x=nx;player.position.z=nz;player.position.y=lerp(player.position.y,state.crouching?1.29:2.58,1-Math.exp(-dt*10));player.rotation.y=yaw;camera.rotation.order='YXZ';camera.rotation.x=pitch;$('staminaBar').style.width=state.stamina*100+'%';$('staminaNumber').textContent=Math.round(state.stamina*100)+'%';$('staminaBar').style.background=state.stamina<.25?'#ff6579':'linear-gradient(90deg,#17a9ee,#54f7a1)'}        
 function drawMap(){const c=$('map'),x=c.getContext('2d'),w=c.width,h=c.height;x.clearRect(0,0,w,h);x.fillStyle='#07131e';x.fillRect(0,0,w,h);x.strokeStyle='#2a5267';x.lineWidth=3;x.strokeRect(36,10,w-72,h-20);x.fillStyle='rgba(50,211,244,.08)';x.fillRect(39,13,w-78,145);x.fillStyle='rgba(177,108,255,.08)';x.fillRect(39,160,w-78,h-173);x.fillStyle='#5e8295';x.font='700 12px monospace';x.fillText('LITHOGRAPHY',45,29);x.fillText('IMPLANT + FILMS',45,177);const zx=z=>h-20-(10-z)/49*(h-38),xx=a=>w/2+a/9*(w/2-42);x.fillStyle=!state.runStart?'#fff':'#355060';x.beginPath();x.arc(xx(0),zx(10),!state.runStart?7:4,0,Math.PI*2);x.fill();stations.forEach((s,i)=>{x.fillStyle=i===state.current&&!state.completed?'#fff':status[i].state==='complete'?'#67f6a3':'#355060';x.beginPath();x.arc(xx(s.side*6.65),zx(s.z),i===state.current?7:4,0,Math.PI*2);x.fill()});x.save();x.translate(xx(player.position.x),zx(player.position.z));x.rotate(Math.PI-yaw);x.fillStyle='#53e7ff';x.beginPath();x.moveTo(0,-8);x.lineTo(6,6);x.lineTo(0,4);x.lineTo(-6,6);x.closePath();x.fill();x.restore()}        
 function updateAll(){updateHUD();updateMachineGui();updateButtonVisuals();status.forEach((_,i)=>{setLamp(i);updateControlMeshes(i)})}        
-function enforceStationWaferVisibility(){status.forEach((st,i)=>{const machine=machines[i+1];if(!machine?.wafer)return;const seated=!!st.transfer||['loadedDoorOpen','loaded','running','done'].includes(st.state);machine.wafer.visible=seated&&!machine.body?.view?.visible})}
+function enforceStationWaferVisibility(){
+  status.forEach((st,i)=>{
+    const machine=machines[i+1];
+    if(!machine?.wafer)return;
+    const seated=!!st.transfer||['loadedDoorOpen','loaded','running','done'].includes(st.state);
+    if(machine.waferSlots?.length){
+      machine.waferSlots.forEach(slot=>{
+        const body=machine.bodies?.find(loaded=>loaded.slotIndex===slot.index);
+        slot.wafer.visible=seated&&!!body&&!body.view.visible
+      });
+      return
+    }
+    machine.wafer.visible=seated&&!machine.body?.view?.visible
+  })
+}
 function loop(now){const dt=Math.min(.05,(now-lastFrame)/1000||0);lastFrame=now;if(renderer.xr.isPresenting)updateXRMovement(dt,now);else updateMovement(dt);if(!state.paused){updatePhysicalSystem(dt,now);updateDoors(dt);updateTransfers(dt);updateCycle(now);}enforceStationWaferVisibility();updateXRButtons(now);animateEffects(now/1000,dt);getNearest();raycastFocus();updateButtonVisuals();if(state.started)updateHUD();refreshTutorialCoach();if(state.handWafer?.visible&&!renderer.xr.isPresenting&&state.carrying)state.handWafer.rotation.z=.15+Math.sin(now*.004)*.025;drawMap();renderer.render(scene,camera)}
 function bind(){addEventListener('keydown',e=>{keys[e.code]=true;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyE'].includes(e.code)&&document.pointerLockElement===renderer.domElement)e.preventDefault();if(e.code==='KeyE'&&!e.repeat&&state.started&&document.pointerLockElement===renderer.domElement)activateFocused()});addEventListener('keyup',e=>keys[e.code]=false);addEventListener('mousemove',e=>{if(document.pointerLockElement===renderer.domElement&&state.started){yaw-=e.movementX*.0022;pitch=clamp(pitch-e.movementY*.0019,-1.35,1.35)}});addEventListener('wheel',e=>{if(document.pointerLockElement===renderer.domElement&&state.focus?.userData.type==='control'){e.preventDefault();adjustControl(state.focus.userData,e.deltaY<0?1:-1)}},{passive:false});renderer.domElement.addEventListener('click',()=>{if(!state.started)return;if(document.pointerLockElement!==renderer.domElement)renderer.domElement.requestPointerLock?.();else activateFocused()});$('actionBtn').onclick=activateFocused;$('startGame').onclick=()=>{const name=$('username').value.trim();if(!name){$('username').focus();return}state.username=name;$('operator').textContent=name;state.started=true;$('intro').style.display='none';$('xrButton').style.display='block';newRun();renderer.domElement.requestPointerLock?.()};$('xrButton').onclick=enterXR;if($('introVR'))$('introVR').onclick=enterXR;$('username').addEventListener('keydown',e=>{if(e.key==='Enter')$('startGame').click()});$('closeReport').onclick=()=>{$('report').style.display='none';renderer.domElement.requestPointerLock?.()};$('newLot').onclick=()=>{newRun();renderer.domElement.requestPointerLock?.()};addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,1.7))})}
 

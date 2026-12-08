@@ -78,7 +78,7 @@ test('oxidation furnace model controls and motion are bound to simulator interac
   assert(coreSrc.includes('paneShape.holes.push(portOpening)') &&
     coreSrc.includes('const boatLength=doorInsideFaceZ-boatRearZ') &&
     coreSrc.includes('new THREE.TorusGeometry(.5,seatTubeRadius') &&
-    coreSrc.includes('const wafer=createWafer(1.6)'),
+    coreSrc.includes('const slotWafer=createWafer(1.6)'),
   'The furnace must keep a circular glass port, end its resized boat at the door, use thin wafer seats, and preserve carried-wafer size');
   assert(startupSrc.includes('if(machine?.door&&!machine.carriage)machine.door.rotation.y=-machine.doorMaxAngle'),
     'The sliding-door browser fixture must leave fixed furnace glazing stationary');

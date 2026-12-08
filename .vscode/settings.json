@@ -1,0 +1,22 @@
+{
+  "search.exclude": {
+    "silicon-run.js": true,
+    "design-workstation-runtime.js": true,
+    "design-world-runtime.js": true,
+    "js/parallel-wafers.js": true,
+    "js/design-workstation.js": true,
+    "js/bootstrap.js": true,
+    "js/build.sh": true,
+    "js/vr-dual-trigger.js": true
+  },
+  "files.watcherExclude": {
+    "silicon-run.js": true,
+    "design-workstation-runtime.js": true,
+    "design-world-runtime.js": true,
+    "js/parallel-wafers.js": true,
+    "js/design-workstation.js": true,
+    "js/bootstrap.js": true,
+    "js/build.sh": true,
+    "js/vr-dual-trigger.js": true
+  }
+}

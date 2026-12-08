@@ -269,6 +269,8 @@ function createOxidationSandbox() {
     JSON,
     Infinity,
     DOOR_MAGNET_ANGLE: 5 / 90,
+    childModeEnabled: false,
+    isDoorWithinMagnetDistance: (machine, st) => st.doorAmount <= 5 / 90,
     performance: { now: () => 1000 },
     $: id => domById.get(id) || makeEl(id),
     clamp: (v, a, b) => Math.max(a, Math.min(b, v)),
@@ -581,6 +583,99 @@ test('Latching magnetic interlock swings unheld doors shut under 5 degrees and e
   for (let k = 0; k < 20; k++) sandbox.updateDoors(1 / 60);
   assert(oxSt.doorAmount > 0.2, 'Door outside 5-degree catch should remain open');
   assert.equal(oxSt.state, 'loadedDoorOpen');
+});
+
+test('Completed wafer follows the sliding furnace carriage as the door opens', () => {
+  const { sandbox, body, oxMachine, oxSt } = createOxidationSandbox();
+  sandbox.setPresenting(false);
+  body.machineIndex = 1;
+  body.view.visible = false;
+  oxMachine.body = body;
+  oxSt.state = 'done';
+  oxSt.doorAmount = 0.46;
+  oxMachine.wafer.position.set(6.3, 1.82, 3.2);
+
+  sandbox.exposeCompletedWafer();
+  assert.equal(body.view.visible, true);
+  assert.equal(oxMachine.wafer.visible, false);
+  assert.deepEqual(body.view.position, oxMachine.wafer.position);
+
+  oxSt.doorAmount = 0.82;
+  oxMachine.wafer.position.z += 0.55;
+  sandbox.exposeCompletedWafer();
+
+  assert.equal(body.view.position.z, oxMachine.wafer.position.z,
+    'An exposed wafer should continue moving with the carriage until picked up');
+  assert.equal(body.dynamic, false, 'A wafer on the carriage must not fall under gravity');
+
+  oxSt.doorAmount = 0.3;
+  oxMachine.wafer.position.z += 0.2;
+  sandbox.exposeCompletedWafer();
+  assert.equal(body.view.position.z, oxMachine.wafer.position.z,
+    'The wafer should follow the carriage back inside if the door closes before pickup');
+
+  body.heldBy = 'mouse';
+  const heldPosition = body.view.position.clone();
+  oxMachine.wafer.position.z += 0.35;
+  sandbox.exposeCompletedWafer();
+  assert.deepEqual(body.view.position, heldPosition, 'Opening the door must not move a held wafer');
+});
+
+test('Furnace loads separate boat positions and records the run for every loaded wafer', () => {
+  const { sandbox, body, oxMachine, oxSt, locatorWorld, THREE } = createOxidationSandbox();
+  const slots = [-0.5, 0, 0.5].map((offset, index) => {
+    const locator = new THREE.Object3D();
+    locator.position.copy(locatorWorld).add(new THREE.Vector3(offset, 0, 0));
+    sandbox.scene.add(locator);
+    const wafer = new THREE.Object3D();
+    wafer.position.copy(locator.position).add(new THREE.Vector3(0.025, 0, 0));
+    wafer.visible = false;
+    sandbox.scene.add(wafer);
+    return { index, locator, wafer, snapRadius: 0.12 };
+  });
+  oxMachine.waferSlots = slots;
+  oxMachine.bodies = [];
+  oxMachine.wafer = slots[0].wafer;
+  oxSt.state = 'ready';
+  oxSt.doorAmount = 1;
+  body.view.position.copy(slots[0].wafer.position);
+
+  assert(sandbox.tryPlaceWafer(body), 'First wafer should snap into the first boat position');
+  const second = sandbox.createParallelWafer(slots[1].wafer.position.clone(), new THREE.Quaternion(), false);
+  assert(sandbox.tryPlaceWafer(second), 'Second wafer should load while the door remains open');
+  assert.equal(oxMachine.bodies.length, 2);
+  assert.equal(body.slotIndex, 0);
+  assert.equal(second.slotIndex, 1);
+  assert(slots.every(slot => slot.wafer.position.distanceTo(slot.locator.position) > 0),
+    'Wafer targets should sit slightly offset from their white locator rings');
+
+  oxSt.state = 'loaded';
+  oxSt.doorAmount = 0;
+  assert.equal(sandbox.startProcess(1), true);
+  oxSt.metric = 120;
+  sandbox.stopProcess(1);
+
+  assert.equal(oxSt.state, 'done');
+  assert(body.records[1], 'First loaded wafer should receive a furnace process record');
+  assert(second.records[1], 'Every loaded wafer should receive a furnace process record');
+
+  oxSt.doorAmount = 0.46;
+  sandbox.exposeCompletedWafer();
+  const exposed = oxMachine.bodies.map(loaded => loaded.view.position.clone());
+  slots.forEach(slot => { slot.wafer.position.x += 0.25 });
+  sandbox.exposeCompletedWafer();
+  oxMachine.bodies.forEach((loaded, index) => {
+    assert.equal(loaded.view.position.x, exposed[index].x + 0.25,
+      'Every exposed wafer should follow its assigned boat position');
+  });
+
+  sandbox.stations.push({ name: 'Next station', controls: [] });
+  sandbox.releaseMultiSlotWafer(oxMachine, body, 1);
+  sandbox.completeStage(1);
+  assert.equal(oxSt.state, 'done', 'The furnace should remain done while another wafer is still loaded');
+  sandbox.releaseMultiSlotWafer(oxMachine, second, 1);
+  sandbox.completeStage(1);
+  assert.equal(oxSt.state, 'ready', 'The furnace should reset after the final wafer is removed');
 });
 
 test('Wafer rigid-body physics rests tilted wafers on worktops and floor by pivoting around contact point', () => {
