@@ -46,6 +46,7 @@ function toggleDeveloperPanel(){userPreferences.developerPanel=!userPreferences.
 function updateDeveloperPaneVisibility(){const visible=userPreferences.developerPanel&&!renderer?.xr?.isPresenting;$('developerDebugPane').hidden=!visible;$('performancePane').hidden=!visible;const stack=document.querySelector('.developer-stack'),hud=$('hud');if(stack&&hud&&visible){const rect=hud.getBoundingClientRect();stack.style.top=Math.round(rect.bottom+10)+'px'}if(visible)renderDeveloperPane();globalThis.CleanroomDebug?.sync?.()}
 function installScaledCanvasText(ctx){if(!ctx||ctx.__scaledGuiText)return;const fillText=ctx.fillText.bind(ctx);ctx.fillText=(text,x,y,maxWidth)=>{const original=ctx.font,scaled=original.replace(/(\d+(?:\.\d+)?)px(?=\/|\s)/,(_,value)=>`${Number(value)*guiTextScale()}px`);ctx.font=scaled;fillText(text,x,y,maxWidth);ctx.font=original};ctx.__scaledGuiText=true}
 const mat=(color,metal=.05,rough=.55,transparent=false,opacity=1,emissive=0)=>new THREE.MeshStandardMaterial({color,metalness:metal,roughness:rough,transparent,opacity,emissive,emissiveIntensity:emissive?1:0});        
+const architecturalMat=(color,emissive=0,emissiveIntensity=0)=>new THREE.MeshLambertMaterial({color,emissive,emissiveIntensity,side:THREE.FrontSide});
 function shouldCastStructuralShadow(geometry,material){
   if(!geometry||!material||Array.isArray(material)||material.transparent||material.map||
     (Number.isFinite(material.opacity)&&material.opacity<.98)||
@@ -108,7 +109,8 @@ function batchStaticMeshesByMaterial(parent,options={}){
       mesh.onBeforeShadow&&Object.prototype.hasOwnProperty.call(mesh,'onBeforeShadow'))return null;
     if(['map','alphaMap','aoMap','bumpMap','displacementMap','emissiveMap','envMap','lightMap','metalnessMap','normalMap','roughnessMap']
       .some(name=>material[name]))return null;
-    if(material.transparent||material.opacity===0)return null;
+    const staticGlazing=options.includeStaticGlazing===true&&material.userData?.staticGlazing===true;
+    if((material.transparent&&!staticGlazing)||material.opacity===0)return null;
     const attributes=geometry.attributes||{},names=Object.keys(attributes).sort();
     if(!attributes.position||attributes.position.itemSize!==3||
       names.some(name=>!['position','normal','uv'].includes(name))||
@@ -120,8 +122,20 @@ function batchStaticMeshesByMaterial(parent,options={}){
       metalness:material.metalness,
       emissive:colorKey(material.emissive),
       emissiveIntensity:material.emissiveIntensity,
+      transmission:material.transmission,
+      thickness:material.thickness,
+      ior:material.ior,
+      clearcoat:material.clearcoat,
+      clearcoatRoughness:material.clearcoatRoughness,
+      reflectivity:material.reflectivity,
+      attenuationDistance:material.attenuationDistance,
+      attenuationColor:colorKey(material.attenuationColor),
+      specularIntensity:material.specularIntensity,
+      specularColor:colorKey(material.specularColor),
       opacity:material.opacity,
       transparent:material.transparent,
+      blending:material.blending,
+      depthTest:material.depthTest,
       side:material.side,
       depthWrite:material.depthWrite,
       colorWrite:material.colorWrite,
@@ -237,13 +251,144 @@ const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
 t.minFilter=THREE.LinearFilter;t.magFilter=THREE.LinearFilter;t.needsUpdate=true;    
 return t    
 }    
-function labelMesh(text,color='#9eeeff',w=2.7,h=.48,font=32){  
-  const texture=canvasTexture(text,color,'#06121b',640,116,font),aspect=texture.image.width/texture.image.height;  
+const STATIC_LABEL_ATLAS_SIZE=2048,STATIC_LABEL_RASTER_SCALE=.5;
+let staticLabelAtlasCanvas=null,staticLabelAtlasContext=null,staticLabelAtlasTexture=null,staticLabelAtlasMaterial=null;
+let staticLabelAtlasX=2,staticLabelAtlasY=2,staticLabelAtlasRowHeight=0,staticLabelAtlasDirty=false;
+const staticLabelAtlasEntries=new Map();
+function ensureStaticLabelAtlas(){
+  if(!staticLabelAtlasCanvas){
+    staticLabelAtlasCanvas=document.createElement('canvas');
+    staticLabelAtlasCanvas.width=STATIC_LABEL_ATLAS_SIZE;
+    staticLabelAtlasCanvas.height=STATIC_LABEL_ATLAS_SIZE;
+    staticLabelAtlasContext=staticLabelAtlasCanvas.getContext('2d');
+    staticLabelAtlasTexture=new THREE.CanvasTexture(staticLabelAtlasCanvas);
+    staticLabelAtlasTexture.colorSpace=THREE.SRGBColorSpace;
+    staticLabelAtlasTexture.minFilter=THREE.LinearFilter;
+    staticLabelAtlasTexture.magFilter=THREE.LinearFilter;
+    staticLabelAtlasTexture.generateMipmaps=false;
+    staticLabelAtlasMaterial=new THREE.MeshBasicMaterial({map:staticLabelAtlasTexture,transparent:true,toneMapped:false,side:THREE.FrontSide});
+  }
+}
+function allocateStaticLabelAtlasRect(width,height){
+  ensureStaticLabelAtlas();
+  const padding=2;
+  if(staticLabelAtlasX+width+padding>STATIC_LABEL_ATLAS_SIZE){
+    staticLabelAtlasX=padding;
+    staticLabelAtlasY+=staticLabelAtlasRowHeight+padding;
+    staticLabelAtlasRowHeight=0;
+  }
+  if(width+padding*2>STATIC_LABEL_ATLAS_SIZE||staticLabelAtlasY+height+padding>STATIC_LABEL_ATLAS_SIZE){
+    throw new Error('Static label atlas is full; increase STATIC_LABEL_ATLAS_SIZE or mark dynamic labels explicitly.');
+  }
+  const rect={x:staticLabelAtlasX,y:staticLabelAtlasY,width,height};
+  staticLabelAtlasX+=width+padding;
+  staticLabelAtlasRowHeight=Math.max(staticLabelAtlasRowHeight,height);
+  staticLabelAtlasDirty=true;
+  return rect;
+}
+function reserveStaticLabelAtlasRect(text,color,bg,font){
+  const key=JSON.stringify([String(text).toUpperCase(),color,bg,font]);
+  const cached=staticLabelAtlasEntries.get(key);
+  if(cached)return cached;
+  ensureStaticLabelAtlas();
+  const value=String(text).toUpperCase(),fontPx=Math.max(48,font*4)*STATIC_LABEL_RASTER_SCALE,padX=2,padY=1;
+  const ctx=staticLabelAtlasContext;
+  ctx.font=`900 ${fontPx}px ui-monospace,monospace`;
+  const measured=ctx.measureText(value);
+  const width=Math.max(8,Math.ceil(measured.width+padX*2)),height=Math.max(8,Math.ceil(fontPx*1.04+padY*2));
+  const rect=allocateStaticLabelAtlasRect(width,height);
+  ctx.fillStyle=bg;ctx.fillRect(rect.x,rect.y,width,height);
+  const line=Math.max(1,Math.round(fontPx*.035));
+  ctx.strokeStyle='#31566b';ctx.lineWidth=line;
+  ctx.strokeRect(rect.x+line/2,rect.y+line/2,width-line,height-line);
+  ctx.font=`900 ${fontPx}px ui-monospace,monospace`;
+  ctx.fillStyle=color;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(value,rect.x+width/2,rect.y+height/2+fontPx*.02);
+  staticLabelAtlasEntries.set(key,rect);
+  return rect;
+}
+function reserveStaticLabelCanvas(canvas){
+  const width=Math.max(1,Math.ceil(canvas.width*STATIC_LABEL_RASTER_SCALE));
+  const height=Math.max(1,Math.ceil(canvas.height*STATIC_LABEL_RASTER_SCALE));
+  const rect=allocateStaticLabelAtlasRect(width,height);
+  staticLabelAtlasContext.drawImage(canvas,rect.x,rect.y,width,height);
+  return rect;
+}
+function setStaticLabelAtlasUV(geometry,rect){
+  const uv=geometry.attributes.uv,left=rect.x/STATIC_LABEL_ATLAS_SIZE,right=(rect.x+rect.width)/STATIC_LABEL_ATLAS_SIZE;
+  const top=1-rect.y/STATIC_LABEL_ATLAS_SIZE,bottom=1-(rect.y+rect.height)/STATIC_LABEL_ATLAS_SIZE;
+  for(let i=0;i<uv.count;i++){
+    const u=uv.getX(i),v=uv.getY(i);
+    uv.setXY(i,left+u*(right-left),bottom+v*(top-bottom));
+  }
+  uv.needsUpdate=true;
+}
+function labelMesh(text,color='#9eeeff',w=2.7,h=.48,font=32,useStaticAtlas=true){
+  const atlasRect=useStaticAtlas?reserveStaticLabelAtlasRect(text,color,'#06121b',font):null;
+  const texture=useStaticAtlas?staticLabelAtlasTexture:canvasTexture(text,color,'#06121b',640,116,font);
+  const aspect=useStaticAtlas?atlasRect.width/atlasRect.height:texture.image.width/texture.image.height;
   const correctedWidth=h*aspect;  
-  const label=new THREE.Mesh(new THREE.PlaneGeometry(correctedWidth,h),new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false}));  
-  label.userData.labelWidth=correctedWidth;label.userData.labelHeight=h;label.userData.requestedWidth=w;  
+  const geometry=new THREE.PlaneGeometry(correctedWidth,h);
+  if(useStaticAtlas)setStaticLabelAtlasUV(geometry,atlasRect);
+  const label=new THREE.Mesh(geometry,useStaticAtlas?staticLabelAtlasMaterial:new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false,side:THREE.FrontSide}));
+  label.userData.labelWidth=correctedWidth;label.userData.labelHeight=h;label.userData.requestedWidth=w;
+  label.userData.staticLabel=useStaticAtlas;
+  if(useStaticAtlas)label.userData.lodLabelClass=w<1.5?'detail':'sign';
   return label  
 }        
+function batchStaticLabelMeshes(parent,options={}){
+  if(!parent?.children?.length||!staticLabelAtlasTexture)return{mergedMeshes:0,sourceMeshesRemoved:0};
+  const include=options.includeMeshes?new Set(options.includeMeshes):null,groups=new Map(),sources=[];
+  const collect=(object,visible=true)=>{
+    const effectiveVisible=visible&&object.visible!==false;
+    if(object.isMesh&&object.userData?.staticLabel&&object.geometry&&effectiveVisible&&(!include||include.has(object))){
+      const lodClass=options.preserveLodLabels===true?(object.userData.lodLabelClass||'sign'):'all';
+      const key=`${lodClass}|${object.renderOrder||0}`;
+      if(!groups.has(key))groups.set(key,{labels:[],lodClass,renderOrder:object.renderOrder||0});
+      groups.get(key).labels.push(object);sources.push(object);
+      return;
+    }
+    object.children?.forEach(child=>collect(child,effectiveVisible));
+  };
+  if(include)include.forEach(object=>collect(object,true));else parent.children.forEach(child=>collect(child,true));
+  if(!sources.length)return{mergedMeshes:0,sourceMeshesRemoved:0};
+  parent.updateWorldMatrix(true,true);
+  const parentInverse=new THREE.Matrix4().copy(parent.matrixWorld).invert(),sourceToParent=new THREE.Matrix4();
+  let mergedMeshes=0,sourceMeshesRemoved=0;
+  for(const batch of groups.values()){
+    if(batch.labels.length<2)continue;
+    const positions=[],normals=[],uvs=[];
+    for(const source of batch.labels){
+      source.updateWorldMatrix(true,false);
+      const matrix=sourceToParent.copy(parentInverse).multiply(source.matrixWorld);
+      const geometry=source.geometry.clone();
+      geometry.applyMatrix4(matrix);
+      const position=geometry.attributes.position,normal=geometry.attributes.normal,uv=geometry.attributes.uv,index=geometry.index?.array;
+      const vertexCount=index?geometry.index.count:position.count;
+      for(let vertex=0;vertex<vertexCount;vertex++){
+        const sourceIndex=index?index[vertex]:vertex,offset=sourceIndex*3;
+        positions.push(position.array[offset],position.array[offset+1],position.array[offset+2]);
+        if(normal){const normalOffset=sourceIndex*3;normals.push(normal.array[normalOffset],normal.array[normalOffset+1],normal.array[normalOffset+2])}
+        if(uv){const uvOffset=sourceIndex*2;uvs.push(uv.array[uvOffset],uv.array[uvOffset+1])}
+      }
+      geometry.dispose();
+    }
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    if(normals.length)geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
+    if(uvs.length)geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+    geometry.computeBoundingBox();geometry.computeBoundingSphere();
+    const merged=new THREE.Mesh(geometry,staticLabelAtlasMaterial);
+    merged.name=`static-label-batch-${batch.lodClass}`;
+    merged.renderOrder=batch.renderOrder;merged.castShadow=false;merged.receiveShadow=false;
+    merged.userData.staticLabelBatch=true;merged.userData.lodLabelBatch=batch.lodClass;
+    batch.labels.forEach(source=>{source.parent?.remove(source);source.geometry.dispose()});
+    parent.add(merged);
+    mergedMeshes++;sourceMeshesRemoved+=batch.labels.length;
+  }
+  if(staticLabelAtlasDirty){staticLabelAtlasTexture.needsUpdate=true;staticLabelAtlasDirty=false}
+  return{mergedMeshes,sourceMeshesRemoved};
+}
 function addCollider(x,z,w,d){colliders.push({x,z,w,d})}        
 let _waferDieTexture=null,_photomaskChromeTexture=null,_photomaskExposureTexture=null,_photomaskPatternName='',guideBeacon=null,guideFloorRing=null;
 function waferPatternTexture(){
@@ -444,11 +589,11 @@ function createChevronArrow(col,coreCol=C.guideTurn){
   g.userData.arrowMaterials=[wingMat,innerMat];
   return g;
 }
-function buildEnvironment(){scene=new THREE.Scene();scene.background=new THREE.Color(0x07101a);scene.fog=new THREE.Fog(0x07101a,22,68);camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.05,130);player=new THREE.Object3D();player.position.set(0,1.72,7.7);player.rotation.y=Math.PI;player.add(camera);scene.add(player);renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.08;renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local-floor');$('game').appendChild(renderer.domElement);clock=new THREE.Clock();setupXR();scene.add(new THREE.HemisphereLight(0xcbefff,0x0b1620,1.35));const sun=new THREE.DirectionalLight(0xffffff,1.15);sun.position.set(4,12,8);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);scene.add(sun);const roomObjectsStart=scene.children.length;
+function buildEnvironment(){scene=new THREE.Scene();scene.background=new THREE.Color(0x07101a);scene.fog=new THREE.Fog(0x07101a,22,68);camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.05,130);player=new THREE.Object3D();player.position.set(0,1.72,7.7);player.rotation.y=Math.PI;player.add(camera);scene.add(player);renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.25));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.08;renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local-floor');$('game').appendChild(renderer.domElement);clock=new THREE.Clock();setupXR();scene.add(new THREE.HemisphereLight(0xcbefff,0x0b1620,1.35));const sun=new THREE.DirectionalLight(0xffffff,1.15);sun.position.set(4,12,8);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);scene.add(sun);const roomObjectsStart=scene.children.length;
 // Raised cleanroom ESD floor split cleanly by zone (no overlapping slabs or Z-fighting), top face at y = 0.000
-box(18,.14,8,mat(0xcbe2ea,.12,.22),scene,0,-.07,8);
-box(18,.14,21,mat(0xd8e8ee,.12,.22),scene,0,-.07,-6.5);
-box(18,.14,25,mat(0xd5d8ec,.12,.22),scene,0,-.07,-29.5);
+box(18,.14,8,architecturalMat(0xcbe2ea),scene,0,-.07,8);
+box(18,.14,21,architecturalMat(0xd8e8ee),scene,0,-.07,-6.5);
+box(18,.14,25,architecturalMat(0xd5d8ec),scene,0,-.07,-29.5);
 const seamMat=mat(0x7c97a3,.22,.55),seamDummy=new THREE.Object3D();
 const zSeamGeo=new THREE.BoxGeometry(17.8,.003,.02),zSeamMesh=new THREE.InstancedMesh(zSeamGeo,seamMat,35);
 for(let k=0,z=11;z>=-41;z-=1.5,k++){seamDummy.position.set(0,.0015,z);seamDummy.updateMatrix();zSeamMesh.setMatrixAt(k,seamDummy.matrix)}
@@ -458,46 +603,49 @@ for(let k=0,x=-7.5;x<=7.5;x+=1.5,k++){seamDummy.position.set(x,.0015,-15);seamDu
 xSeamMesh.instanceMatrix.needsUpdate=true;scene.add(xSeamMesh);
 box(.14,.003,53,mat(0x1684b8,.15,.28,false,1,0x0b4b6a),scene,-2.15,.0045,-15);
 box(.14,.003,53,mat(0x1684b8,.15,.28,false,1,0x0b4b6a),scene,2.15,.0045,-15);
-const safetyStripe=mat(0xe6b835,.1,.45);
+const safetyStripe=architecturalMat(0xe6b835);
 box(.08,.003,52,safetyStripe,scene,-4.4,.004,-15);box(.08,.003,52,safetyStripe,scene,4.4,.004,-15);
 // Cleanroom walls, stainless crash rails, mullions, glazed service chase + process piping
-const wall=mat(0xeaf3f3,0,.48),steel=mat(0x8ba2ad,.72,.24),pipeMat=mat(0xa8bcc4,.82,.22);
+const wall=architecturalMat(0xeaf3f3),steel=mat(0x8ba2ad,.72,.24),pipeMat=architecturalMat(0xa8bcc4);
 box(.18,4.2,54,wall,scene,-9,2,-15);box(.18,4.2,54,wall,scene,9,2,-15);box(18,4.2,.18,wall,scene,0,2,12);box(18,4.2,.18,wall,scene,0,2,-42);
 box(.08,.18,53.8,steel,scene,-8.86,.09,-15);box(.08,.18,53.8,steel,scene,8.86,.09,-15);
 box(.06,.09,53.6,steel,scene,-8.85,.92,-15);box(.06,.09,53.6,steel,scene,8.85,.92,-15);
 for(let z=10;z>=-40;z-=3){box(.08,4.1,.08,steel,scene,-8.86,2.05,z);box(.08,4.1,.08,steel,scene,8.86,2.05,z)}
-const windowMat=mat(0x6ad0f0,.08,.1,true,.22);
+const windowMat=mat(0x6ad0f0,.08,.1,true,.22);windowMat.userData.staticGlazing=true;
 for(let z=8;z>-41;z-=6){
   box(.05,1.75,3.9,windowMat,scene,-8.88,2.08,z);box(.05,1.75,3.9,windowMat,scene,8.88,2.08,z);
   // Outer service chase process piping behind observation glass
   for(const sx of [-9.45,9.45]){
     const riser=cyl(.08,3.6,pipeMat,scene,sx,1.9,z-.8,12);riser.castShadow=false;
-    const riser2=cyl(.05,3.6,mat(0x4c9ec4,.6,.28),scene,sx,1.9,z+.7,12);riser2.castShadow=false;
+    const riser2=cyl(.05,3.6,architecturalMat(0x4c9ec4),scene,sx,1.9,z+.7,12);riser2.castShadow=false;
   }
 }
 // Ceiling plenum, HEPA FFU panels, overhead stainless exhaust trunk & cable tray
-const ceilingMaterial=mat(0x16242d,0,.92);ceilingMaterial.envMapIntensity=.15;
+const ceilingMaterial=architecturalMat(0x16242d);
 box(18,.14,54,ceilingMaterial,scene,0,4.18,-15);
 const duct=cyl(.26,52,pipeMat,scene,-3.6,3.82,-15,16);duct.rotation.x=Math.PI/2;
 const ductR=cyl(.26,52,pipeMat,scene,3.6,3.82,-15,16);ductR.rotation.x=Math.PI/2;
 box(.55,.08,52,mat(0x3a4f5c,.65,.35),scene,0,3.96,-15);
 for(let z=10;z>-42;z-=4){
   const col=0xdff8ff;
-  const p=box(.44,.05,3.2,mat(col,0,.22),scene,0,3.90,z);p.material.emissive.setHex(col);p.material.emissiveIntensity=1.05;
+  const p=box(.44,.05,3.2,architecturalMat(col,col,1.05),scene,0,3.90,z);
   for(const hx of [-5.8,5.8]){
-    const hepa=box(2.1,.04,2.4,mat(0xd8eef5,.15,.4,false,1,0x3c6978),scene,hx,4.06,z);hepa.material.emissiveIntensity=.35;
+    box(2.1,.04,2.4,architecturalMat(0xd8eef5,0x3c6978,.35),scene,hx,4.06,z);
   }
 }
 // Realistic Air Shower ISO Transfer Portal at z=-17
 const frame=mat(0x425d6d,.7,.24);
 box(.42,3.9,.56,frame,scene,-4.7,1.95,-17);box(.42,3.9,.56,frame,scene,4.7,1.95,-17);box(9.8,.34,.56,frame,scene,0,3.78,-17);
-box(9.1,3.35,.04,mat(0x80d9f1,.1,.08,true,.12),scene,0,1.85,-17);
+const airShowerGlass=mat(0x80d9f1,.1,.08,true,.12);airShowerGlass.userData.staticGlazing=true;
+box(9.1,3.35,.04,airShowerGlass,scene,0,1.85,-17);
 for(const ax of [-4.4,4.4])for(const ay of [1.1,1.75,2.4,3.05]){const noz=cyl(.045,.12,steel,scene,ax,ay,-17,10);noz.rotation.z=Math.PI/2}
 const showerBar=box(4.4,.08,.12,mat(0x53e7ff,0,.2,false,1,0x53e7ff),scene,0,3.55,-16.72);showerBar.material.emissiveIntensity=1.1;
 const air=labelMesh('AIR SHOWER • ISO-4 TO ISO-5 TRANSFER','#72eeff',4.8,.52,26);air.position.set(0,3.3,-16.72);scene.add(air);
 const zoneA=labelMesh('CLEANROOM A • LITHOGRAPHY BAY','#53e7ff',4.6,.6,26);zoneA.position.set(0,3.25,1);scene.add(zoneA);
 const zoneB=labelMesh('CLEANROOM B • ETCH, IMPLANT + FILMS','#b889ff',5.1,.6,24);zoneB.position.set(0,3.25,-24);scene.add(zoneB);
-batchStaticMeshesByMaterial(scene,{includeMeshes:scene.children.slice(roomObjectsStart)});
+const environmentMeshes=scene.children.slice(roomObjectsStart);
+batchStaticLabelMeshes(scene,{includeMeshes:environmentMeshes});
+batchStaticMeshesByMaterial(scene,{includeMeshes:environmentMeshes,includeStaticGlazing:true});
 // The old player capsule was parented to yaw-only movement, so it could swing across the first-person view without following pitch. Keep the unobstructed camera and render only the carried wafer in first person.
 state.handWafer=createWafer(.72);state.handWafer.position.set(.48,-.38,-.8);state.handWafer.rotation.set(.6,-.25,.15);state.handWafer.visible=false;camera.add(state.handWafer);bindWaferPhysics(state.handWafer);createStockMachine();stations.forEach((s,i)=>createMachine(s,i));createDeliveryStation();
 const ROUTE_ARROW_COUNT=44,ROUTE_ARROW_STEP=1.25;
@@ -750,9 +898,27 @@ if(lg&&lg.axes.length>=4){let sx=lg.axes[2]||0,sy=lg.axes[3]||0;if(Math.abs(sx)<
 if(rg&&rg.axes.length>=4){const ax=rg.axes[2]||0,ay=rg.axes[3]||0;if(Math.abs(ay)>.7&&state.focus?.userData.type==='control'&&now-xrAdjustAt>180){adjustControl(state.focus.userData,ay<0?1:-1);pulseXR(.18,22);xrAdjustAt=now}if(Math.abs(ax)>.75&&!xrTurnLatch){player.rotation.y-=Math.sign(ax)*Math.PI/6;pulseXR(.22,28);xrTurnLatch=true}else if(Math.abs(ax)<.3)xrTurnLatch=false}        
 updateXRSpatial(now)        
 }        
-function createSharpsBins(){        
-[[-7.4,8],[7.4,-14],[-7.4,-35]].forEach(([x,z],i)=>{const g=new THREE.Group();g.position.set(x,0,z);scene.add(g);box(.48,.6,.48,mat(0xffcf22,.05,.7),g,0,.3,0);box(.38,.02,.3,mat(0x161616,.1,.7),g,0,.615,0);const l=labelMesh('SHARPS','#161616',.43,.12,25);l.position.set(0,.48,.246);g.add(l);sharpsBins.push({group:g,x,z})})}        
-function ensureWaferPickupGuide(){if(phys.pickupGuide)return phys.pickupGuide;const g=new THREE.Group(),ring=mesh(new THREE.TorusGeometry(.42,.016,10,48),new THREE.MeshBasicMaterial({color:C.cyan,transparent:true,opacity:.9,toneMapped:false}),g);ring.rotation.x=Math.PI/2;const pillar=mesh(new THREE.CylinderGeometry(.008,.008,.5,8),new THREE.MeshBasicMaterial({color:C.cyan,transparent:true,opacity:.55,toneMapped:false}),g,0,.27,0);const arrow=mesh(new THREE.ConeGeometry(.065,.16,12),new THREE.MeshBasicMaterial({color:C.green,toneMapped:false}),g,0,.58,0);arrow.rotation.x=Math.PI;const label=labelMesh('PINCH WAFER HERE','#ffffff',1.25,.24,28);label.position.set(0,.78,0);label.rotation.x=-.18;g.add(label);g.visible=false;scene.add(g);phys.pickupGuide=g;return g}        
+function createSharpsBins(){
+ [[-7.4,8],[7.4,-14],[-7.4,-35]].forEach(([x,z])=>{
+   const g=new THREE.Group();g.position.set(x,0,z);scene.add(g);
+   box(.48,.6,.48,mat(0xffcf22,.05,.7),g,0,.3,0);
+   box(.38,.02,.3,mat(0x161616,.1,.7),g,0,.615,0);
+   const label=labelMesh('SHARPS','#161616',.43,.12,25);label.position.set(0,.48,.246);g.add(label);
+   batchStaticLabelMeshes(g);sharpsBins.push({group:g,x,z});
+ });
+}
+function ensureWaferPickupGuide(){
+ if(phys.pickupGuide)return phys.pickupGuide;
+ const g=new THREE.Group();
+ const ring=mesh(new THREE.TorusGeometry(.42,.016,10,48),new THREE.MeshBasicMaterial({color:C.cyan,transparent:true,opacity:.9,toneMapped:false}),g);
+ ring.rotation.x=Math.PI/2;
+ const pillar=mesh(new THREE.CylinderGeometry(.008,.008,.5,8),new THREE.MeshBasicMaterial({color:C.cyan,transparent:true,opacity:.55,toneMapped:false}),g,0,.27,0);
+ const arrow=mesh(new THREE.ConeGeometry(.065,.16,12),new THREE.MeshBasicMaterial({color:C.green,toneMapped:false}),g,0,.58,0);
+ arrow.rotation.x=Math.PI;
+ const label=labelMesh('PINCH WAFER HERE','#ffffff',1.25,.24,28,false);
+ label.position.set(0,.78,0);label.rotation.x=-.18;g.add(label);g.visible=false;scene.add(g);phys.pickupGuide=g;
+ return g;
+}
 function updateWaferPickupGuide(now){const g=ensureWaferPickupGuide();g.visible=renderer.xr.isPresenting&&phys.waferStaged&&!phys.waferEverPicked&&state.handWafer?.visible;if(g.visible){const p=state.handWafer.getWorldPosition(new THREE.Vector3());g.position.set(p.x,p.y+.025,p.z);g.rotation.y=now*.001;const q=.95+.08*Math.sin(now*.006);g.scale.setScalar(q)}}        
 function createXROverlay(){xrOverlayCanvas=document.createElement('canvas');xrOverlayCanvas.width=1024;xrOverlayCanvas.height=640;xrOverlayCtx=xrOverlayCanvas.getContext('2d');installScaledCanvasText(xrOverlayCtx);xrOverlayTexture=new THREE.CanvasTexture(xrOverlayCanvas);xrOverlayTexture.colorSpace=THREE.SRGBColorSpace;xrOverlay=mesh(new THREE.PlaneGeometry(1.35,.84),new THREE.MeshBasicMaterial({map:xrOverlayTexture,transparent:true,depthTest:false,toneMapped:false}),camera,0,0,-1.45);xrOverlay.renderOrder=999;xrOverlay.visible=false}
 function enterXRTrainingEnvironment(){
@@ -1201,6 +1367,7 @@ function createStockMachine(){
   const pickupLabel=labelMesh('WAFER PICKUP','#ffffff',1.2,.2,27);pickupLabel.position.set(0,2.42,.68);pickupLabel.rotation.y=Math.PI;g.add(pickupLabel);
   const yawOffer=Math.atan2(-.48,.96),reachOffer=Math.hypot(-.48,.96)-.12;
   const robot={turret,lift,boom,fork,armWafer,phase:childModeEnabled?'animating':'idle',t:0,yawOffer,reachOffer};
+  batchStaticLabelMeshes(g);
   stockMachine={group:g,lamp,world:new THREE.Vector3(0,1.4,10),button:null,pad,ring,rackBox,robot,spawnLocal:new THREE.Vector3(0,2.02,.68)};
   machines.push(stockMachine);addCollider(0,10,3.8,2.2);
 }
@@ -1220,6 +1387,7 @@ function createDeliveryStation(){
   banner.position.set(0,2.25,0);g.add(banner);
   const subLabel=labelMesh('PLACE COMPLETED WAFER HERE','#ffffff',1.45,.2,24);
   subLabel.position.set(0,1.78,.35);g.add(subLabel);
+  batchStaticLabelMeshes(g);
   deliveryStation={group:g,lamp,pad,ring,wafer,locator,world:new THREE.Vector3(0,1.36,-40.2)};
   addCollider(0,-40.2,3.2,2.0);
 }
@@ -1266,6 +1434,26 @@ function wrapControlLabelText(ctx,text,maxWidth,fontSize){
   if(line)result.push(line);
   return result;
 }
+function staticCanvasLabelMesh(canvas,w,h){
+  const geometry=new THREE.PlaneGeometry(w,h);
+  let material,isStaticAtlas=false;
+  if(typeof reserveStaticLabelCanvas==='function'){
+    const rect=reserveStaticLabelCanvas(canvas);
+    setStaticLabelAtlasUV(geometry,rect);
+    material=staticLabelAtlasMaterial;
+    isStaticAtlas=true;
+  }else{
+    const texture=new THREE.CanvasTexture(canvas);
+    texture.colorSpace=THREE.SRGBColorSpace;
+    texture.minFilter=THREE.LinearFilter;
+    texture.magFilter=THREE.LinearFilter;
+    material=new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false});
+  }
+  const label=new THREE.Mesh(geometry,material);
+  label.userData.labelWidth=w;label.userData.labelHeight=h;
+  label.userData.staticLabel=isStaticAtlas;label.userData.lodLabelClass='detail';
+  return label;
+}
 function controlLabelMesh(text,color,w,h,font=12,maxLines=2){
   const canvas=document.createElement('canvas');
   canvas.width=512;
@@ -1284,13 +1472,7 @@ function controlLabelMesh(text,color,w,h,font=12,maxLines=2){
   ctx.textBaseline='middle';
   const startY=(canvas.height-visibleLines.length*lineHeight)/2;
   visibleLines.forEach((line,index)=>ctx.fillText(line,canvas.width/2,startY+lineHeight*(index+.5),maxWidth));
-  const texture=new THREE.CanvasTexture(canvas);
-  texture.colorSpace=THREE.SRGBColorSpace;
-  texture.minFilter=THREE.LinearFilter;
-  texture.magFilter=THREE.LinearFilter;
-  const label=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false}));
-  label.userData.labelWidth=w;
-  label.userData.labelHeight=h;
+  const label=staticCanvasLabelMesh(canvas,w,h);
   label.userData.fitFontSize=fontSize;
   label.userData.fitLines=visibleLines;
   return label;
@@ -1319,13 +1501,7 @@ function controlScaleRowMesh(values,color,w,h,font=12,maxLines=1){
       drawnLines.push(line);
     });
   });
-  const texture=new THREE.CanvasTexture(canvas);
-  texture.colorSpace=THREE.SRGBColorSpace;
-  texture.minFilter=THREE.LinearFilter;
-  texture.magFilter=THREE.LinearFilter;
-  const label=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:texture,transparent:true,toneMapped:false}));
-  label.userData.labelWidth=w;
-  label.userData.labelHeight=h;
+  const label=staticCanvasLabelMesh(canvas,w,h);
   label.userData.fitFontSize=fontSize;
   label.userData.fitLines=drawnLines;
   return label;
@@ -1435,6 +1611,7 @@ function createShroudEnclosure(g,color){
   // Translucent hollow cuboid enclosure made of one contiguous oblong per outer face (left, right, back, top)
   // plus three flush oblongs framing the left, right (button panel) and top edges of the front door.
   const shroudMat=new THREE.MeshPhysicalMaterial({color:0xd8f3ff,metalness:.06,roughness:.08,transparent:true,opacity:.22,depthWrite:false,side:THREE.DoubleSide});
+  shroudMat.userData.staticGlazing=true;
   const group=new THREE.Group();group.name='translucent-shroud-cuboid';g.add(group);
   const T=.05,H=1.28,Y_MID=2.315,Y_TOP=2.98;
   box(T,H,1.94,shroudMat,group,-1.455,Y_MID,0);
@@ -1476,6 +1653,7 @@ function protectStationBatchReference(value,protectedMeshes,protectedGroups,seen
 function batchStationStaticGeometry(machine){
   const root=machine?.group;
   if(!root?.traverse)return;
+  batchStaticLabelMeshes(root,{preserveLodLabels:true});
   const protectedMeshes=new Set(),protectedGroups=new Set();
   [
     machine.lamp,machine.door,machine.doorHandle,machine.chamberTarget,
@@ -1500,7 +1678,8 @@ function batchStationStaticGeometry(machine){
     if(protectedGroups.has(parent))return;
     batchStaticMeshesByMaterial(parent,{
       excludeMeshes:protectedMeshes,
-      preserveLodVisibility:parent===root
+      preserveLodVisibility:parent===root,
+      includeStaticGlazing:true
     });
     for(const child of parent.children||[]){
       if(child.isMesh||!child.children?.length)continue;
@@ -2796,5 +2975,5 @@ function enforceStationWaferVisibility(){
   })
 }
 function loop(now){const dt=Math.min(.05,(now-lastFrame)/1000||0);lastFrame=now;if(renderer.xr.isPresenting)updateXRMovement(dt,now);else updateMovement(dt);if(!state.paused){updatePhysicalSystem(dt,now);updateDoors(dt);updateTransfers(dt);updateCycle(now);}enforceStationWaferVisibility();updateXRButtons(now);animateEffects(now/1000,dt);getNearest();raycastFocus();updateButtonVisuals();if(state.started)updateHUD();refreshTutorialCoach();if(state.handWafer?.visible&&!renderer.xr.isPresenting&&state.carrying)state.handWafer.rotation.z=.15+Math.sin(now*.004)*.025;drawMap();renderer.render(scene,camera)}
-function bind(){addEventListener('keydown',e=>{keys[e.code]=true;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyE'].includes(e.code)&&document.pointerLockElement===renderer.domElement)e.preventDefault();if(e.code==='KeyE'&&!e.repeat&&state.started&&document.pointerLockElement===renderer.domElement)activateFocused()});addEventListener('keyup',e=>keys[e.code]=false);addEventListener('mousemove',e=>{if(document.pointerLockElement===renderer.domElement&&state.started){yaw-=e.movementX*.0022;pitch=clamp(pitch-e.movementY*.0019,-1.35,1.35)}});addEventListener('wheel',e=>{if(document.pointerLockElement===renderer.domElement&&state.focus?.userData.type==='control'){e.preventDefault();adjustControl(state.focus.userData,e.deltaY<0?1:-1)}},{passive:false});renderer.domElement.addEventListener('click',()=>{if(!state.started)return;if(document.pointerLockElement!==renderer.domElement)renderer.domElement.requestPointerLock?.();else activateFocused()});$('actionBtn').onclick=activateFocused;$('startGame').onclick=()=>{const name=$('username').value.trim();if(!name){$('username').focus();return}state.username=name;$('operator').textContent=name;state.started=true;$('intro').style.display='none';$('xrButton').style.display='block';newRun();renderer.domElement.requestPointerLock?.()};$('xrButton').onclick=enterXR;if($('introVR'))$('introVR').onclick=enterXR;$('username').addEventListener('keydown',e=>{if(e.key==='Enter')$('startGame').click()});$('closeReport').onclick=()=>{$('report').style.display='none';renderer.domElement.requestPointerLock?.()};$('newLot').onclick=()=>{newRun();renderer.domElement.requestPointerLock?.()};addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,1.7))})}
+function bind(){addEventListener('keydown',e=>{keys[e.code]=true;if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyE'].includes(e.code)&&document.pointerLockElement===renderer.domElement)e.preventDefault();if(e.code==='KeyE'&&!e.repeat&&state.started&&document.pointerLockElement===renderer.domElement)activateFocused()});addEventListener('keyup',e=>keys[e.code]=false);addEventListener('mousemove',e=>{if(document.pointerLockElement===renderer.domElement&&state.started){yaw-=e.movementX*.0022;pitch=clamp(pitch-e.movementY*.0019,-1.35,1.35)}});addEventListener('wheel',e=>{if(document.pointerLockElement===renderer.domElement&&state.focus?.userData.type==='control'){e.preventDefault();adjustControl(state.focus.userData,e.deltaY<0?1:-1)}},{passive:false});renderer.domElement.addEventListener('click',()=>{if(!state.started)return;if(document.pointerLockElement!==renderer.domElement)renderer.domElement.requestPointerLock?.();else activateFocused()});$('actionBtn').onclick=activateFocused;$('startGame').onclick=()=>{const name=$('username').value.trim();if(!name){$('username').focus();return}state.username=name;$('operator').textContent=name;state.started=true;$('intro').style.display='none';$('xrButton').style.display='block';newRun();renderer.domElement.requestPointerLock?.()};$('xrButton').onclick=enterXR;if($('introVR'))$('introVR').onclick=enterXR;$('username').addEventListener('keydown',e=>{if(e.key==='Enter')$('startGame').click()});$('closeReport').onclick=()=>{$('report').style.display='none';renderer.domElement.requestPointerLock?.()};$('newLot').onclick=()=>{newRun();renderer.domElement.requestPointerLock?.()};addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.25))})}
 

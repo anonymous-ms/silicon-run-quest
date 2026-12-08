@@ -123,6 +123,48 @@ test('machine chamber lights stay in the shader set and restore animated intensi
   assert.equal(light.intensity, 3, 'Near LOD must restore the latest animated intensity');
 });
 
+test('small static label batches hide only at Far LOD and restore in Mid and Near', () => {
+  const scene = createSceneObject();
+  const group = createSceneObject();
+  const hull = { isMesh: true, geometry: null, position: { y: 1 }, userData: {}, children: [], visible: true };
+  const detailLabels = {
+    isMesh: true,
+    geometry: null,
+    position: { y: 2 },
+    userData: { lodLabelBatch: 'detail' },
+    children: [],
+    visible: true
+  };
+  group.children.push(hull, detailLabels);
+  scene.children.push(group);
+
+  const sandbox = {
+    THREE: { SphereGeometry },
+    scene,
+    machines: [{ kind: 'fabrication', index: 0, group, world: { x: 0, z: 0 }, modelHull: hull }],
+    player: { position: { x: 0, z: 0 } },
+    status: [],
+    designWorld: { active: false },
+    performance: { now: () => 1000 },
+    Math, Array, Object, Set, Map, WeakMap, Number
+  };
+  vm.runInNewContext(source, sandbox);
+  sandbox.CleanroomLOD.init();
+  assert.equal(detailLabels.visible, true, 'Near LOD should show small labels');
+
+  sandbox.player.position.x = 15;
+  sandbox.CleanroomLOD.update(1100);
+  assert.equal(detailLabels.visible, true, 'Mid LOD should retain small labels');
+
+  sandbox.player.position.x = 30;
+  sandbox.CleanroomLOD.update(1200);
+  assert.equal(detailLabels.visible, false, 'Far LOD should hide small labels');
+
+  sandbox.player.position.x = 0;
+  sandbox.CleanroomLOD.update(1300);
+  assert.equal(detailLabels.visible, true, 'Returning to Near LOD should restore labels');
+});
+
 test('LOD automatically selects Quest thresholds for active XR or a Quest browser', () => {
   const scene = createSceneObject();
   const renderer = { xr: { isPresenting: false } };

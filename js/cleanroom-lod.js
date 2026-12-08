@@ -136,6 +136,7 @@
     if (!m?.group || m.kind === 'stock') return null;
     const fineDetails = [];
     const midDetails = [];
+    const labelDetails = [];
     const lights = [];
     const keepVisible = new Set();
 
@@ -147,6 +148,11 @@
 
     m.group.children.forEach(child => {
       if (keepVisible.has(child)) return;
+      if (child.userData?.lodLabelBatch === 'sign') return;
+      if (child.userData?.lodLabelBatch === 'detail') {
+        labelDetails.push(child);
+        return;
+      }
       if (child.isPointLight) {
         child.userData.cleanroomLodIntensity = child.intensity;
         lights.push(child);
@@ -174,6 +180,7 @@
       tier: 'near',
       fineDetails,
       midDetails,
+      labelDetails,
       lights,
       geometryLods: collectGeometryLods(m.group)
     };
@@ -185,6 +192,7 @@
     const showFine = tier === 'near';
     for (const obj of rec.midDetails) obj.visible = showMid;
     for (const obj of rec.fineDetails) obj.visible = showFine;
+    for (const obj of rec.labelDetails) obj.visible = showMid;
     // Keep chamber lights in the renderer's stable light set to avoid shader variants.
     for (const light of rec.lights) {
       light.visible = true;

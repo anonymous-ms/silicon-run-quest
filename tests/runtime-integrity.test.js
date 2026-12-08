@@ -411,7 +411,7 @@ test('LED light bars orient longitudinally and Settings includes Developer View,
   const html = read('index.html');
   const devCss = read('css/developer-layout.css');
 
-  assert(coreSrc.includes('box(.44,.05,3.2,mat(col,0,.22)'), 'Ceiling LED light strips must orient longitudinally along Z');
+  assert(coreSrc.includes('box(.44,.05,3.2,architecturalMat(col,col,1.05)'), 'Ceiling LED light strips must orient longitudinally along Z');
   for (const id of ['developerViewEnabled', 'debugHitboxes', 'debugNormals', 'debugWireframe', 'developerDebugFlags']) {
     assert(html.includes(`id="${id}"`), `index.html must include #${id}`);
   }
@@ -505,8 +505,12 @@ test('Ceiling lighting stays static and startup warms LOD variants on the defaul
   const realismSrc = read('js/cleanroom-realism.js');
   const lodSrc = read('js/cleanroom-lod.js');
   const startupSrc = read('js/silicon-run-startup.js');
-  assert(coreSrc.includes('const ceilingMaterial=mat(0x16242d,0,.92);ceilingMaterial.envMapIntensity=.15;'),
-    'The ceiling must use a matte material with low environment reflection');
+  assert(coreSrc.includes('const ceilingMaterial=architecturalMat(0x16242d);'),
+    'The ceiling must use a lightweight Lambert architectural material');
+  assert(coreSrc.includes('new THREE.MeshLambertMaterial') &&
+    coreSrc.includes('renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.25))') &&
+    coreSrc.includes('renderer.shadowMap.type=THREE.PCFShadowMap'),
+  'Architectural materials, desktop pixel ratio, and shadow filtering must use the optimized settings');
   assert(coreSrc.includes('const col=0xdff8ff;'),
     'Overhead diffuser strips must use a consistent neutral-white color');
   assert(!coreSrc.includes('new THREE.PointLight(col,1.55,10,2)'),
@@ -615,8 +619,14 @@ test('static mesh batching is wired into the hall and station builders without r
   const coreSrc = read('js/silicon-run-core.js');
   assert(coreSrc.includes('function batchStaticMeshesByMaterial(parent,options={})'),
     'Core runtime must provide the self-contained static batching helper');
-  assert(coreSrc.includes('batchStaticMeshesByMaterial(scene,{includeMeshes:scene.children.slice(roomObjectsStart)})'),
-    'Only cleanroom architecture created before the machines should be batched together');
+  assert(coreSrc.includes('batchStaticMeshesByMaterial(scene,{includeMeshes:environmentMeshes,includeStaticGlazing:true})'),
+    'Cleanroom architecture and explicitly static glazing should be batched before the machines');
+  assert(coreSrc.includes('function batchStaticLabelMeshes(parent,options={})') &&
+    coreSrc.includes('STATIC_LABEL_ATLAS_SIZE=2048') &&
+    coreSrc.includes('function staticCanvasLabelMesh(canvas,w,h)') &&
+    coreSrc.includes('const rect=reserveStaticLabelCanvas(canvas)') &&
+    coreSrc.includes('batchStaticLabelMeshes(scene,{includeMeshes:environmentMeshes})'),
+  'Static signs and fixed control labels should share an atlas and merge within their environment group');
   assert(coreSrc.includes('batchStaticMeshesByMaterial(parent,{includeMeshes:housingMeshes,preserveLodVisibility:true})'),
     'Control-housing decoration should be batched while preserving LOD fine-detail classification');
   assert(coreSrc.includes('batchStationStaticGeometry(m);'),

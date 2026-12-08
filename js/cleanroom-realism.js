@@ -59,8 +59,8 @@
 
     // Overhead cool-white & Bay-A amber cleanroom diffuser strips reflected in silicon & quartz
     const stripGeo = new THREE.PlaneGeometry(4, 18);
-    const coolMat = new THREE.MeshBasicMaterial({ color: 0xdff8ff, side: THREE.DoubleSide });
-    const amberMat = new THREE.MeshBasicMaterial({ color: 0xffd07a, side: THREE.DoubleSide });
+    const coolMat = new THREE.MeshBasicMaterial({ color: 0xdff8ff, side: THREE.FrontSide });
+    const amberMat = new THREE.MeshBasicMaterial({ color: 0xffd07a, side: THREE.FrontSide });
     for (const [x, matRef] of [[-4, coolMat], [4, amberMat]]) {
       const strip = new THREE.Mesh(stripGeo, matRef);
       strip.position.set(x, 6, 0);
@@ -87,11 +87,13 @@
 
   function applyProceduralSurfaceDetail() {
     if (!scene) return;
-    const bump = createEsdBumpTexture();
+    let bump = null;
     scene.traverse(obj => {
       if (!obj.isMesh || !obj.material) return;
+      if (obj.material.isMeshLambertMaterial) return;
       // Enhance specular micro-roughness on large flat cleanroom ESD floor slabs at y ≈ -0.07
       if (Math.abs(obj.position.y + 0.07) < 0.02 && obj.geometry?.parameters?.width >= 17) {
+        if (!bump) bump = createEsdBumpTexture();
         obj.material.bumpMap = bump;
         obj.material.bumpScale = 0.004;
         obj.material.envMapIntensity = 0.55;
