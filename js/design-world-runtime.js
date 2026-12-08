@@ -97,8 +97,8 @@ function executeWorldAction(action){
   if(action==='submit'){
     if(designWorld.stage===1){submitSchematic();syncDesignBoard();if(designMode.schematicComplete){designMode.step=2;designWorld.stage=2;designWorld.layout3DSignature='';designMode.layoutActive=null;designMode.layoutDraft=null;initializeLayoutNodes();renderDesignStep();syncDesignBoard();toast('Circuit verified. Two-layer layout is now active on the wall.')}return}  
     const body=parallel?.active;
-    if(!body){const message='Release blocked: dispense a wafer first.';designWorld.actionNotice=message.toUpperCase();setDesignMessage(message,'warn');toast(message,'warn');syncDesignActionPanel();return}
-    if(body.nextStage!==0){const message='Release blocked: this wafer already has a sensor design.';designWorld.actionNotice=message.toUpperCase();setDesignMessage(message,'warn');toast(message,'warn');syncDesignActionPanel();return}
+    if(childModeEnabled&&!body){const message='Release blocked: dispense a wafer first.';designWorld.actionNotice=message.toUpperCase();setDesignMessage(message,'warn');toast(message,'warn');syncDesignActionPanel();return}
+    if((body&&body.nextStage!==0)||(!body&&(state.current>=1||state.records[0]))){const message='Release blocked: the sensor design has already been released.';designWorld.actionNotice=message.toUpperCase();setDesignMessage(message,'warn');toast(message,'warn');syncDesignActionPanel();return}
     const result=scoreLayoutNetwork();
     designWorld.actionNotice='';
     leaveDesignWorld(false);releaseDesign();
@@ -124,7 +124,7 @@ function designDesktopPointerDown(e){if(designWorld.active)blockDesignWorldActiv
 function designDesktopUp(e){if(!designWorld.active||!designWorld.dragging)return;e?.preventDefault?.();e?.stopImmediatePropagation?.();designBoardAction('up',desktopDesignPoint());designWorld.dragging=false}  
 function designXRStart(c){if(!designWorld.active)return false;const action=designXRAction(c);if(action){activateDesignAction(action);pulseXR(.45,45);return true}const p=xrDesignPoint(c);if(!p)return false;designWorld.xrDragging.add(handKey(c));designBoardAction('down',p);pulseXR(.35,35);return true}  
 function designXREnd(c){if(!designWorld.active||!designWorld.xrDragging.has(handKey(c)))return false;designBoardAction('up',xrDesignPoint(c));if(designWorld.stage===0)designWorld.gainDrag=null;designWorld.xrDragging.delete(handKey(c));return true}  
-function updateDesignInteraction(){if(!designWorld.active||state.paused)return;const action=renderer.xr.isPresenting?designXRAction(xrController1):designDesktopAction();for(const button of designWorld.actionButtons){const hovered=button===action,selected=button.userData.layer&&designMode.layer===button.userData.action.toUpperCase(),noWafer=button.userData.action==='submit'&&designWorld.stage===2&&(!parallel?.active||parallel.active.nextStage!==0),hasWarnings=button.userData.action==='submit'&&designWorld.stage===2&&!noWafer&&!designMode.layoutClean,color=noWafer?0x713441:hovered?0x67f6a3:hasWarnings?0x7a5718:selected?button.userData.baseColor:0x142a35;button.material.color.setHex(color);button.material.emissive.setHex(hovered||selected?color:0);button.material.emissiveIntensity=hovered?.35:selected?.24:0;button.scale.setScalar(hovered?1.035:1)}if(designWorld.stage===2){const hovers=[];if(renderer.xr.isPresenting){for(const c of [xrController0,xrController1]){const point=xrDesignPoint(c),node=point&&nearestLayoutNode(point,designMode.layoutDraft?.fromId);if(node)hovers.push({id:node.id})}}else{const point=desktopDesignPoint(),node=point&&nearestLayoutNode(point,designMode.layoutDraft?.fromId);if(node)hovers.push({id:node.id})}designMode.layoutHoverNodes=hovers}if(designWorld.dragging)designBoardAction('move',desktopDesignPoint());for(const c of [xrController0,xrController1])if(designWorld.xrDragging.has(handKey(c)))designBoardAction('move',xrDesignPoint(c));syncDesignBoard()}
+function updateDesignInteraction(){if(!designWorld.active||state.paused)return;const action=renderer.xr.isPresenting?designXRAction(xrController1):designDesktopAction();for(const button of designWorld.actionButtons){const hovered=button===action,selected=button.userData.layer&&designMode.layer===button.userData.action.toUpperCase(),noWafer=button.userData.action==='submit'&&designWorld.stage===2&&((childModeEnabled&&!parallel?.active)||(parallel?.active&&parallel.active.nextStage!==0)||(!parallel?.active&&(state.current>=1||state.records[0]))),hasWarnings=button.userData.action==='submit'&&designWorld.stage===2&&!noWafer&&!designMode.layoutClean,color=noWafer?0x713441:hovered?0x67f6a3:hasWarnings?0x7a5718:selected?button.userData.baseColor:0x142a35;button.material.color.setHex(color);button.material.emissive.setHex(hovered||selected?color:0);button.material.emissiveIntensity=hovered?.35:selected?.24:0;button.scale.setScalar(hovered?1.035:1)}if(designWorld.stage===2){const hovers=[];if(renderer.xr.isPresenting){for(const c of [xrController0,xrController1]){const point=xrDesignPoint(c),node=point&&nearestLayoutNode(point,designMode.layoutDraft?.fromId);if(node)hovers.push({id:node.id})}}else{const point=desktopDesignPoint(),node=point&&nearestLayoutNode(point,designMode.layoutDraft?.fromId);if(node)hovers.push({id:node.id})}designMode.layoutHoverNodes=hovers}if(designWorld.dragging)designBoardAction('move',desktopDesignPoint());for(const c of [xrController0,xrController1])if(designWorld.xrDragging.has(handKey(c)))designBoardAction('move',xrDesignPoint(c));syncDesignBoard()}
 function updateDesignLocomotion(dt){  
   if(renderer.xr.isPresenting||!designWorld.active)return;let f=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0),r=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),n=Math.hypot(f,r)||1;f/=n;r/=n;const crouch=keys.ShiftLeft||keys.ShiftRight,sprint=(keys.ControlLeft||keys.ControlRight)&&!crouch,speed=crouch?1.2:sprint?5.2:2.75;movePlayerColliderTo(player.position.x+(-Math.sin(yaw)*f+Math.cos(yaw)*r)*speed*dt,player.position.z+(-Math.cos(yaw)*f-Math.sin(yaw)*r)*speed*dt,playerRoomBounds());player.position.y=lerp(player.position.y,crouch?1.29:2.58,1-Math.exp(-dt*10));player.rotation.y=yaw;camera.rotation.x=pitch  
 }  
@@ -478,20 +478,19 @@ onXRTriggerStart=function(controller){
   v813TriggerStart(controller);
 };
 
-// V8.13.2: fixed release metadata on the startup panel and service-worker activation.
-(function(){
-  const VERSION='V8.13.2', UPDATED='24 OCT 2026';
-  function showRelease(){
-    const host=document.querySelector('#intro .cardInner, #intro .menu-brand');
-    if(!host||document.getElementById('releaseIndicator'))return;
-    const tag=document.createElement('div');
-    tag.id='releaseIndicator';tag.className='release-indicator';tag.setAttribute('aria-label','Latest code update');
-    tag.innerHTML='<span>CODE UPDATED</span><strong>'+VERSION+'</strong><time datetime="2026-10-24">'+UPDATED+'</time>';
-    host.insertBefore(tag,host.firstChild);
+function showBuildInfo(){
+  const build=window.SILICON_RUN_BUILD;
+  const heading=document.querySelector('#intro .menu-brand h1');
+  if(!build||typeof build.date!=='string'||typeof build.message!=='string'||!heading){
+    console.error('Build metadata or launch-menu heading is unavailable.');
+    return;
   }
-  showRelease();
-  if('serviceWorker' in navigator)window.addEventListener('load',function(){navigator.serviceWorker.register('./service-worker.js',{scope:'./'}).catch(function(){});});
-})();
+  const subtitle=document.createElement('p');
+  subtitle.className='menu-build-info';
+  subtitle.textContent=build.date+' — '+build.message;
+  heading.insertAdjacentElement('afterend',subtitle);
+}
+showBuildInfo();
 
 const v814XRMovement=updateXRMovement;
 updateXRMovement=function(dt,now){if(state.paused){if(xrMainMenuActive)drawXRMainMenuOverlay();else if(!controlsTraining.active)drawXRPauseOverlay();return}v814XRMovement(dt,now)};

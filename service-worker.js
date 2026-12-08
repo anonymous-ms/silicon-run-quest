@@ -1,9 +1,10 @@
-const CACHE = 'silicon-run-photoresist-2026-11-25-v8';
+const CACHE = 'silicon-run-photoresist-2026-12-08-v8.14.0';
 const LOCAL = [
   './', './index.html', './manifest.webmanifest', './css/styles.css', './css/developer-layout.css',
   './assets/photolithography-wafer-machine.json',
   './assets/oxidation-furnace-sliding-tray-v2.json',
   './js/photoresist-chamber.js', './js/circuit-symbols.js', './js/silicon-run.js',
+  './js/build-info.js',
   './js/silicon-run-core.js', './js/parallel-wafer-runtime.js',
   './js/design-workstation-runtime.js', './js/design-world-runtime.js',
   './js/cleanroom-lod.js', './js/cleanroom-debug.js', './js/cleanroom-realism.js', './js/cleanroom-pedagogy.js', './js/cleanroom-audio.js',

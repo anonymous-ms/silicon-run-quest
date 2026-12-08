@@ -35,7 +35,7 @@ test('runtime loader order matches service-worker precache and index.html script
     assert(sw.includes(`'./js/${file}'`), `service-worker.js must precache ./js/${file}`);
   }
 
-  for (const asset of ['./css/styles.css', './css/developer-layout.css', './js/circuit-symbols.js', './js/photoresist-chamber.js', './js/silicon-run.js']) {
+  for (const asset of ['./css/styles.css', './css/developer-layout.css', './js/circuit-symbols.js', './js/photoresist-chamber.js', './js/build-info.js', './js/silicon-run.js']) {
     assert(html.includes(asset), `index.html must reference ${asset}`);
     assert(sw.includes(`'${asset}'`), `service-worker.js must precache ${asset}`);
   }
@@ -108,7 +108,7 @@ test('service-worker offline fallback does not serve index.html for scripts or s
 test('every DOM element ID queried by the shipped runtime exists in index.html', () => {
   const html = read('index.html');
   const htmlIds = new Set([...html.matchAll(/\bid=["']([^"']+)["']/g)].map(m => m[1]));
-  const dynamicIds = new Set(['releaseIndicator','handAlignHand','handAlignPosition','handAlignRotation','handAlignReadout','handAlignCopy']);
+  const dynamicIds = new Set(['handAlignHand','handAlignPosition','handAlignRotation','handAlignReadout','handAlignCopy']);
   const runtimeFiles = [
     'js/silicon-run-core.js',
     'js/parallel-wafer-runtime.js',
@@ -131,11 +131,34 @@ test('every DOM element ID queried by the shipped runtime exists in index.html',
   }
 });
 
-test('launch menu release indicator targets an existing header container in index.html', () => {
+test('build metadata is seeded, loaded before the app, and rendered beneath the launch title', () => {
   const html = read('index.html');
+  const buildInfo = read('js/build-info.js');
   const worldRuntime = read('js/design-world-runtime.js');
-  assert(html.includes('class="menu-brand"'), 'index.html should contain .menu-brand in #intro');
-  assert(worldRuntime.includes('#intro .menu-brand'), 'showRelease() must target #intro .menu-brand');
+  const styles = read('css/styles.css');
+  const workflow = read('.github/workflows/deploy-pages.yml');
+  const scriptOrder = [...html.matchAll(/<script src="\.\/([^"]+)"><\/script>/g)].map(match => match[1]);
+  assert(scriptOrder.indexOf('js/build-info.js') < scriptOrder.indexOf('js/silicon-run.js'),
+    'index.html must load build metadata before js/silicon-run.js');
+
+  const sandbox = { window: {} };
+  vm.runInNewContext(buildInfo, sandbox);
+  assert.match(sandbox.window.SILICON_RUN_BUILD.date, /^\d{2} [A-Z]{3} \d{4}$/);
+  assert.equal(typeof sandbox.window.SILICON_RUN_BUILD.message, 'string');
+  assert(sandbox.window.SILICON_RUN_BUILD.message.length > 0);
+
+  assert(worldRuntime.includes('window.SILICON_RUN_BUILD') &&
+    worldRuntime.includes("subtitle.className='menu-build-info'") &&
+    worldRuntime.includes('subtitle.textContent=build.date'),
+  'design-world runtime must render the metadata as text beneath the menu title');
+  assert(!/CODE UPDATED|releaseIndicator|release-indicator/.test(worldRuntime) &&
+    !styles.includes('release-indicator'),
+    'design-world runtime must not render the old release badge');
+  assert(workflow.includes('["git", "log", "-1"') &&
+    workflow.includes('["git", "log", "-1", "--format=%s"]') &&
+    workflow.includes('json.dumps') &&
+    workflow.indexOf('Generate build metadata') < workflow.indexOf('Upload static site'),
+  'Pages deployment must regenerate metadata from git before uploading the artifact');
 });
 
 test('station recipes, metric formulas, and circuitPool definitions are internally consistent', () => {
@@ -326,6 +349,7 @@ test('2-layer layout checks IN1->OUT1, IN2->OUT2, IN3->OUT3 with crossover pin o
     status: [{ state: 'ready', values: {}, score: null, deviations: [], metric: 0 }],
     parallel: { active: releasedBody },
     state: { started: true, current: 0 },
+    childModeEnabled: false,
     userPreferences: { developerPanel: true },
     keys: {},
     document: { pointerLockElement: null, body: { classList: { add() {}, remove() {} } }, querySelectorAll: () => [] },
@@ -513,4 +537,103 @@ test('Standard stock supply waits for virtual Design release and starts the wafe
   assert(coreSrc.includes('Complete Stage 01: Design') &&
     designSrc.includes('DESIGN RELEASE BEFORE WAFER ISSUE'),
   'The HUD and design workstation must explain the wafer-free Design-first flow');
+});
+
+test('3D Design Board releases without a wafer in standard runs but preserves child and duplicate guards', () => {
+  const worldSrc = read('js/design-world-runtime.js');
+  const workstationSrc = read('js/design-workstation-runtime.js');
+  const extractFunction = (source, declaration) => {
+    const start = source.indexOf(declaration);
+    assert.notEqual(start, -1, `source must define ${declaration}`);
+    let depth = 0, end = -1;
+    for (let i = source.indexOf('{', start); i < source.length; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}' && --depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+    assert.notEqual(end, -1, `${declaration} must have a complete function body`);
+    return source.slice(start, end);
+  };
+  const executeWorldAction = extractFunction(worldSrc, 'function executeWorldAction(action){');
+  const releaseDesign = extractFunction(workstationSrc, 'function releaseDesign(){');
+
+  let routesScored = false;
+  const sandbox = {
+    childModeEnabled: false,
+    designWorld: { stage: 2, actionNotice: '' },
+    designMode: { regressionBest: { score: 100, m: 1, c: 0 }, schematicScore: 100, stageStartedAt: 0 },
+    parallel: { active: null },
+    state: { current: 0, records: [], lotId: 'SR-4242' },
+    status: [{ state: 'ready' }],
+    stations: [{ name: 'Oxidation' }],
+    performance: { now: () => 5000 },
+    scoreLayoutNetwork: () => {
+      routesScored = true;
+      return { opens: 0, wrongConnections: 0, shorts: 0, boundaryViolations: 0, keepOutViolations: 0, connected: 3, score: 100 };
+    },
+    leaveDesignWorld: () => {},
+    recordActivity: () => {},
+    setLamp: () => {},
+    syncActiveWafer: () => {},
+    updateAll: () => {},
+    closeDesignMode: () => {},
+    setDesignMessage: message => { sandbox.message = message },
+    syncDesignActionPanel: () => {},
+    toast: () => {},
+    globalThis: {}
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(`${executeWorldAction}\n${releaseDesign}\nglobalThis.executeWorldAction=executeWorldAction;`, sandbox);
+
+  sandbox.executeWorldAction('submit');
+  assert.equal(sandbox.state.records[0].metric, 24, 'A standard run must record Design stage 0 without a physical wafer');
+  assert.equal(sandbox.status[0].state, 'complete', 'The Design stage must be marked complete');
+  assert.equal(sandbox.state.current, 1, 'A wafer-free release must advance to Oxidation');
+  assert.equal(routesScored, true, 'The 3D Design Board must score the drawn routes before release');
+
+  sandbox.childModeEnabled = true;
+  sandbox.message = '';
+  sandbox.executeWorldAction('submit');
+  assert.match(sandbox.message, /dispense a wafer first/i);
+
+  sandbox.childModeEnabled = false;
+  sandbox.message = '';
+  sandbox.executeWorldAction('submit');
+  assert.match(sandbox.message, /already been released/i);
+
+  sandbox.state.current = 0;
+  sandbox.state.records = [];
+  sandbox.parallel.active = { nextStage: 1 };
+  sandbox.message = '';
+  sandbox.executeWorldAction('submit');
+  assert.match(sandbox.message, /already been released/i, 'A design already on an active wafer must not be released again');
+});
+
+test('static mesh batching is wired into the hall and station builders without replacing controls', () => {
+  const coreSrc = read('js/silicon-run-core.js');
+  assert(coreSrc.includes('function batchStaticMeshesByMaterial(parent,options={})'),
+    'Core runtime must provide the self-contained static batching helper');
+  assert(coreSrc.includes('batchStaticMeshesByMaterial(scene,{includeMeshes:scene.children.slice(roomObjectsStart)})'),
+    'Only cleanroom architecture created before the machines should be batched together');
+  assert(coreSrc.includes('batchStaticMeshesByMaterial(parent,{includeMeshes:housingMeshes,preserveLodVisibility:true})'),
+    'Control-housing decoration should be batched while preserving LOD fine-detail classification');
+  assert(coreSrc.includes('batchStationStaticGeometry(m);'),
+    'Station static meshes should be batched after dynamic references have been identified');
+  assert(coreSrc.includes('transformToParent:true'),
+    'Static model meshes may share a batch across subgroups only after their transforms are baked into the batch space');
+  assert(coreSrc.includes('batchStaticMeshesByMaterial(a);'),
+    'Each route arrow should batch only its own static geometry');
+  assert(coreSrc.includes("if(omitZeroOpacityLayers&&lmat.transparent&&lmat.opacity<=0)continue;"),
+    'Inactive wafer-film layers should not be created for the stock cassette');
+  assert(coreSrc.includes('m.castShadow=shouldCastStructuralShadow(geo,material)'),
+    'The shared mesh helper must restrict shadow casting to substantial opaque geometry');
+  assert(coreSrc.includes('interactives.push(dial,pointer,hit)'),
+    'Interactive control bindings must remain registered as individual raycast meshes');
+  const stationSource = coreSrc.match(/const num=[\s\S]*?const stations=\[[\s\S]*?\];/);
+  assert(stationSource, 'Station list should remain present');
+  const stationSandbox = { C: { cyan: 0x53e7ff, orange: 0xff9d3c, magenta: 0xff4fe1, violet: 0xb16cff, green: 0x67f6a3 }, Math };
+  vm.runInNewContext(`${stationSource[0]}\nthis.stations=stations;`, stationSandbox);
+  assert.equal(stationSandbox.stations.length, 11, 'Geometry batching must not alter the station count');
 });

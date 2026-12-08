@@ -29,6 +29,28 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
+      - name: Generate build metadata
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          date = subprocess.check_output(
+              ["git", "log", "-1", "--date=format:%d %b %Y", "--format=%ad"],
+              text=True,
+          ).strip().upper()
+          message = subprocess.check_output(
+              ["git", "log", "-1", "--format=%s"],
+              text=True,
+          ).rstrip("\n")
+          build = json.dumps({"date": date, "message": message}, ensure_ascii=True)
+          Path("js/build-info.js").write_text(
+              "window.SILICON_RUN_BUILD = " + build + ";\n",
+              encoding="utf-8",
+          )
+          PY
+
       - name: Upload static site
         uses: actions/upload-pages-artifact@v3
         with:

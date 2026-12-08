@@ -301,6 +301,7 @@ function resetDesignStage(){
 }  
 function releaseDesign(){  
   const body=parallel?.active;  
+  if(childModeEnabled&&!body){setDesignMessage('Dispense a wafer before releasing a fabrication design.','warn');return}
   if((body&&body.nextStage!==0)||(!body&&(state.current>=1||state.records[0]))){setDesignMessage('The sensor design has already been released.','warn');return}
   const layout=scoreLayoutNetwork(),regScore=designMode.regressionBest?.score??0,cktScore=designMode.schematicScore||0,layScore=layout.score;
   const stageScore=Number(((regScore+cktScore+layScore)/3).toFixed(1));
